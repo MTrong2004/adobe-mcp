@@ -4,9 +4,9 @@ Bộ server MCP để agent AI điều khiển ứng dụng Adobe trên Windows.
 
 | Thư mục | Host / kết nối | Mức sẵn sàng |
 |---|---|---|
-| [photoshop](photoshop/) | Photoshop 28; COM/ExtendScript mặc định, UXP tùy chọn | Đường COM đang dùng; giữ nguyên hướng dẫn [UXP roadmap](photoshop/UXP-ROADMAP.md) và [setup](photoshop/UXP-SETUP.md) |
-| [aftereffects](aftereffects/) | AE CEP + ExtendScript qua bridge 8767 | Có server/panel/tests; AE chưa được phát hiện trên máy, cần cài host và live smoke |
-| [premiere](premiere/) | Premiere UXP trực tiếp qua bridge 8768 | Premiere 26.0.1 được phát hiện; cần UDT Add/Load và live smoke trước khi coi là kết nối |
+| [photoshop](photoshop/) | Photoshop 28; COM/ExtendScript mặc định, UXP tùy chọn qua bridge 8766 | Đường COM đang dùng; giữ nguyên hướng dẫn [UXP roadmap](photoshop/UXP-ROADMAP.md) và [setup](photoshop/UXP-SETUP.md) |
+| [aftereffects](aftereffects/) | AE CEP + ExtendScript qua bridge 8767 | Có server/panel/tests; `doctor` kiểm tra cài đặt host (`AfterFX.exe`), đồng bộ panel CEP và `CSXS` debug flag |
+| [premiere](premiere/) | Premiere UXP trực tiếp qua bridge 8768 | Premiere 27.0 (`Adobe Premiere Pro.exe`) được phát hiện; cần UDT Add/Load và live smoke trước khi coi là kết nối |
 | [core](core/) | Broker/client dùng chung AE và Premiere | Loopback auth, hàng đợi tuần tự, journal bảo vệ outcome chưa rõ |
 
 Chạy từ PowerShell ở bất kỳ thư mục nào; giữ dấu nháy quanh đường dẫn có dấu cách:

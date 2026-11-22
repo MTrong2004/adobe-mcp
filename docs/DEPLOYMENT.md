@@ -11,7 +11,7 @@ python "C:/Users/trong/VS Code/adobe-mcp/scripts/adobe.py" config --app photosho
 
 Cài Python 3.11+, uv, Node.js; ffmpeg/ffprobe chỉ cần cho công việc media ngoài Adobe. `config` in JSON để đưa vào cấu hình MCP của client, không sửa client tự động. Mỗi server dùng `uv run --script` với đường dẫn tuyệt đối và dependency MCP SDK `mcp==1.30.0`. Lần đầu uv có thể cần mạng để tải dependency. Không dùng bare Python cho server nếu môi trường chưa cài dependency trong metadata của script.
 
-`doctor` chỉ đọc uninstall registry Adobe và hai gốc `C:/Program Files/Adobe`, `D:/Default_app` với độ sâu giới hạn; không quét home/OneDrive. Nó kiểm tra executable Premiere chính xác `D:/Default_app/Adobe Premiere Pro 2026/Adobe Premiere Pro.exe`, phiên bản qua uninstall registry, công cụ trên PATH, manifest và health có xác thực. Trên máy triển khai: Premiere 26.0.1 và Photoshop 28 được phát hiện, AE chưa được phát hiện. Kiểm tra lại bằng doctor vì môi trường có thể thay đổi.
+`doctor` chỉ đọc uninstall registry Adobe (bao gồm `InstallLocation`) và hai gốc `C:/Program Files/Adobe`, `D:/Default_app` với độ sâu giới hạn; không quét home/OneDrive. Nó tìm executable cho `AfterFX.exe`, `Photoshop.exe` và `Adobe Premiere Pro.exe`, kiểm tra phiên bản qua uninstall registry, công cụ trên PATH, manifest, đồng bộ panel CEP (`ae_cep`, `CSXS.<major>` / `PlayerDebugMode`) và health có xác thực cho cả ba bridge (8766/8767/8768). Kiểm tra lại bằng `doctor` vì môi trường có thể thay đổi.
 
 `reachable: true` chỉ xác nhận bridge trả lời có xác thực. `plugin_connected: true` nghĩa panel vừa poll; chỉ live smoke thành công mới chứng minh một lệnh đọc thực sự chạy trong Adobe. Có manifest không đồng nghĩa plugin đã được cài hoặc Load. Doctor không in token, payload dự án hoặc kết quả lệnh gần nhất.
 
@@ -21,11 +21,15 @@ Cài Python 3.11+, uv, Node.js; ffmpeg/ffprobe chỉ cần cho công việc medi
 uv run --script "C:/Users/trong/VS Code/adobe-mcp/photoshop/server.py"
 ```
 
-MCP client phải quản lý stdio; chạy tay chỉ để chẩn đoán, không gõ văn bản vào stdio. COM mặc định có thể khởi động Photoshop khi gọi tool. Hướng dẫn UXP tùy chọn giữ tại [Photoshop UXP setup](../photoshop/UXP-SETUP.md); UXP Photoshop là đường riêng, không dùng token AE/Premiere.
+MCP client phải quản lý stdio; chạy tay chỉ để chẩn đoán, không gõ văn bản vào stdio. COM mặc định có thể khởi động Photoshop khi gọi tool. Hướng dẫn UXP tùy chọn giữ tại [Photoshop UXP setup](../photoshop/UXP-SETUP.md); để chạy bridge UXP Photoshop trên cổng `8766`, dùng:
+
+```powershell
+python "C:/Users/trong/VS Code/adobe-mcp/scripts/adobe.py" bridge --app photoshop
+```
 
 ## After Effects CEP
 
-1. Cài After Effects bản hỗ trợ runtime trong manifest CEP. AE hiện chưa được phát hiện trên máy này, nên chưa thể xác nhận live.
+1. Cài After Effects bản hỗ trợ runtime trong manifest CEP. Dùng `doctor --json` để xác nhận `aftereffects_executable`, trạng thái cài đặt panel `ae_cep` (`in_sync`) và cờ `CSXS.<major>/PlayerDebugMode`.
 2. Cài panel; chỉ bật chế độ extension unsigned bằng cờ tường minh:
 
 ```powershell
@@ -35,7 +39,7 @@ python "C:/Users/trong/VS Code/adobe-mcp/scripts/adobe.py" bridge --app aftereff
 
 Installer chỉ copy panel từ `aftereffects/cep` vào `%APPDATA%/Adobe/CEP/extensions/com.adobemcp.aftereffects`. Nếu đã có target, mặc định từ chối; `--force` đổi tên bản cũ thành thư mục `.backup-<UTC>` trước khi copy. Không dùng `--force` để sửa extension của ứng dụng khác. Không có `--enable-debug` thì registry giữ nguyên; có cờ thì chỉ set `HKCU/Software/Adobe/CSXS.<major>/PlayerDebugMode=1` theo manifest.
 
-3. Khởi động lại AE, mở Window > Extensions > panel Adobe MCP. Đọc token tại `.runtime/aftereffects-token.txt` bằng editor cục bộ và nhập riêng vào panel; không dùng lệnh in token, không gửi token qua chat. Chỉ mở một panel cho mỗi app. Sau đó bật server MCP trong client và chạy live smoke bên dưới.
+3. Khởi động lại AE, mở Window > Extensions > After Effects MCP (panel After Effects MCP). Đọc token tại `.runtime/aftereffects-token.txt` bằng editor cục bộ và nhập riêng vào panel; không dùng lệnh in token, không gửi token qua chat. Chỉ mở một panel cho mỗi app. Sau đó bật server MCP trong client và chạy live smoke bên dưới.
 
 ## Premiere UXP
 

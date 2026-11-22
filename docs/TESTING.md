@@ -1,6 +1,6 @@
 # Kiểm thử và mức độ sẵn sàng
 
-Lượt xác minh ngày 2026-11-17: aggregate **exit 0**, 42 Python + 39 Node = **81 unit tests PASS**, kèm Premiere schema check và MCP SDK stdio thật cho cả ba app (AE 9 / Premiere 8 / Photoshop 25 tools). Live Premiere **exit 1, disconnected**; AE chưa có host được phát hiện. Kiểm tra bổ sung sau aggregate: focused ops **8/8 PASS** (thêm hai regression tests); Photoshop live qua MCP thật **exit 0**, phiên bản **28.0.0**, đọc session thành công. Không chạy lại toàn bộ aggregate cho phần bổ sung này. Xem [báo cáo kết quả thực tế](TEST-REPORT.md) để phân biệt giao thức PASS với live chưa đạt.
+Lượt xác minh ngày 2026-11-22: `python scripts/adobe.py test` đạt **aggregate exit 0** (136 Python + 96 Node = **232 unit tests PASS**), `premiere/test_server.py` PASS (18 tools), MCP SDK stdio thật PASS cho cả ba app (AE 20 / Premiere 18 / Photoshop 51 tools), và suite E2E độc lập `tests/e2e/run_e2e.py` đạt **353/353 PASS** (0 failures, 0 errors, 0 skipped). Live Photoshop 2027 (`28.0.0`, COM) đã PASS cả `scripts/mcp_smoke.py --app photoshop --live`, `e2e_ps_live` (14/14) và `photoshop/live_smoke_ps.py` (11/11 + teardown an toàn trên phiên Photoshop sạch độc lập). `doctor` phát hiện executable After Effects 2026 (`26.5`) và Premiere Pro 2027 (`27.0`), nhưng bridge/plugin AE và Premiere hiện chưa kết nối live (UDT chưa cài, CEP `in_sync: false` và `player_debug_mode_enabled: false`) nên chưa có live acceptance cho AE/Premiere. Xem [báo cáo lịch sử](TEST-REPORT.md) để phân biệt unit/mock, protocol và live Adobe.
 
 ## Lệnh tổng hợp
 
@@ -8,7 +8,14 @@ Lượt xác minh ngày 2026-11-17: aggregate **exit 0**, 42 Python + 39 Node = 
 python "C:/Users/trong/VS Code/adobe-mcp/scripts/adobe.py" test
 ```
 
-Runner gom unittest của CLI, core, AE và Photoshop; script SDK/schema Premiere được chạy thực sự bằng uv (không nạp nhầm dưới unittest rồi báo 0 test). Node `--test` chạy cả suite `.test.js` và `.test.cjs` của panel, sau đó chạy MCP SDK stdio thật cho ba app. Suite Node thiếu hoặc uv thiếu là lỗi; không âm thầm bỏ qua. Nếu cần kiểm tra offline: thêm `--skip-protocol`; kết quả này không chứng minh giao thức MCP. Chạy mặc định khi bridge/plugin AE và Premiere đang ngắt kết nối; nếu panel đang live hãy dùng smoke live riêng.
+Runner chạy mọi suite Python (`tests`, `core`, `aftereffects/tests`, `premiere/tests`, `photoshop`) trong môi trường `uv` cô lập (`mcp==1.30.0`, kèm `comtypes==1.5.0` cho `photoshop`), không bao giờ tự chạy `tests/e2e/`; script SDK/schema `premiere/test_server.py` được chạy thực sự bằng `uv`. Node `--test` chạy cả suite `.test.js` và `.test.cjs` của panel, sau đó chạy MCP SDK stdio thật cho ba app. Suite Node thiếu hoặc uv thiếu là lỗi; không âm thầm bỏ qua. Nếu cần kiểm tra offline: thêm `--skip-protocol`; kết quả này không chứng minh giao thức MCP. Chạy mặc định khi bridge/plugin AE và Premiere đang ngắt kết nối; nếu panel đang live hãy dùng smoke live riêng.
+
+Bộ kiểm thử E2E độc lập tại `tests/e2e/run_e2e.py` kiểm tra từ đầu đến cuối qua MCP stdio, bridge HTTP và Node worker:
+
+```powershell
+uv run --with mcp==1.30.0 --with comtypes==1.5.0 python tests/e2e/run_e2e.py
+uv run --with mcp==1.30.0 --with comtypes==1.5.0 python tests/e2e/run_e2e.py --live-ps --module ps_live -v
+```
 
 ```powershell
 python "C:/Users/trong/VS Code/adobe-mcp/scripts/adobe.py" test --skip-protocol
