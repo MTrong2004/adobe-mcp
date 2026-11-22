@@ -558,6 +558,11 @@ def _verify_output_file(result: dict[str, Any], before: tuple[int, int] | None =
 
 _KNOWN_OUTPUT_EXTS = {".psd", ".psb", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".bmp", ".gif"}
 _FMT_EXT_MAP = {"psd": ".psd", "jpg": ".jpg", "jpeg": ".jpg", "png": ".png", "webp": ".webp"}
+_WIN_RESERVED_STEMS = frozenset({
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+})
 _REGEX_PREV_KEYWORDS = {
     "return", "throw", "case", "in", "instanceof", "typeof", "void", "delete", "new", "else", "do",
 }
@@ -573,7 +578,29 @@ def _is_int_value(value: Any) -> bool:
 
 
 def _has_control_chars(value: str) -> bool:
-    return any(ord(ch) < 32 for ch in value)
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
+def _check_safe_win_path_str(file_path: str, label: str = "file_path") -> None:
+    if not isinstance(file_path, str) or not file_path.strip():
+        raise ValueError(f"{label} is required")
+    if _has_control_chars(file_path):
+        raise ValueError(f"{label} contains control characters")
+    slash_norm = file_path.lstrip().replace("/", "\\")
+    if slash_norm.startswith("\\\\?\\") or slash_norm.startswith("\\\\.\\"):
+        raise ValueError("Windows device paths (\\\\?\\ or \\\\.\\) are not supported")
+    if slash_norm.startswith("\\\\"):
+        raise ValueError("UNC network paths (\\\\...) are not supported")
+    stripped = file_path.lstrip()
+    rest = stripped[2:] if len(stripped) >= 2 and stripped[1] == ":" and stripped[0].isalpha() else stripped
+    if ":" in rest:
+        raise ValueError(f"{label} must not contain alternate data stream colons")
+    for seg in re.split(r"[\\/]+", rest):
+        if not seg or seg in (".", ".."):
+            continue
+        stem = seg.rstrip(" .").split(".", 1)[0].rstrip(" .").upper()
+        if stem in _WIN_RESERVED_STEMS:
+            raise ValueError(f"{label} uses a reserved Windows device name: {seg}")
 
 
 def _validate_rgb(r: Any, g: Any, b: Any, label: str = "color") -> Optional[str]:
@@ -584,30 +611,25 @@ def _validate_rgb(r: Any, g: Any, b: Any, label: str = "color") -> Optional[str]
 
 
 def _prepare_output_path(file_path: str, fmt: str) -> Path:
-    if not isinstance(file_path, str) or not file_path.strip():
-        raise ValueError("file_path is required")
-    if _has_control_chars(file_path):
-        raise ValueError("file_path contains control characters")
-    slash_norm = file_path.lstrip().replace("/", "\\")
-    if slash_norm.startswith("\\\\?\\") or slash_norm.startswith("\\\\.\\"):
-        raise ValueError("Windows device paths (\\\\?\\ or \\\\.\\) are not supported")
-    if slash_norm.startswith("\\\\"):
-        raise ValueError("UNC network paths (\\\\...) are not supported")
-    rest = file_path[2:] if len(file_path) >= 2 and file_path[1] == ":" else file_path
-    if ":" in rest:
-        raise ValueError("file_path must not contain alternate data stream colons")
+    _check_safe_win_path_str(file_path, "file_path")
     if file_path.rstrip().endswith(("/", "\\")):
         raise ValueError(f"Output path must be a file path, not a directory: {file_path}")
     target_ext = _FMT_EXT_MAP.get(fmt)
     if not target_ext:
         raise ValueError(f"Unknown format: {fmt}")
-    p = Path(file_path).expanduser().resolve(strict=False)
+    raw_p = Path(file_path).expanduser()
+    if raw_p.is_symlink():
+        raise ValueError(f"file_path must not be a symlink: {file_path}")
+    p = raw_p.resolve(strict=False)
     if p.exists() and p.is_dir():
         raise ValueError(f"Output path is a directory: {p}")
     if p.suffix.lower() in _KNOWN_OUTPUT_EXTS:
         target = p.with_suffix(target_ext)
     else:
         target = Path(f"{p}{target_ext}")
+    raw_target = raw_p.with_suffix(target_ext) if raw_p.suffix.lower() in _KNOWN_OUTPUT_EXTS else Path(f"{raw_p}{target_ext}")
+    if raw_target.is_symlink() or target.is_symlink():
+        raise ValueError(f"file_path must not be a symlink: {target}")
     if target.exists() and target.is_dir():
         raise ValueError(f"Output path is a directory: {target}")
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -615,21 +637,13 @@ def _prepare_output_path(file_path: str, fmt: str) -> Path:
 
 
 def _validate_input_file_path(file_path: str, label: str = "file_path") -> Path:
-    if not isinstance(file_path, str) or not file_path.strip():
-        raise ValueError(f"{label} is required")
-    if _has_control_chars(file_path):
-        raise ValueError(f"{label} contains control characters")
-    slash_norm = file_path.lstrip().replace("/", "\\")
-    if slash_norm.startswith("\\\\?\\") or slash_norm.startswith("\\\\.\\"):
-        raise ValueError("Windows device paths (\\\\?\\ or \\\\.\\) are not supported")
-    if slash_norm.startswith("\\\\"):
-        raise ValueError("UNC network paths (\\\\...) are not supported")
-    rest = file_path[2:] if len(file_path) >= 2 and file_path[1] == ":" else file_path
-    if ":" in rest:
-        raise ValueError(f"{label} must not contain alternate data stream colons")
-    p = Path(file_path).expanduser().resolve(strict=False)
-    if p.is_symlink() and not p.exists():
-        raise ValueError(f"{label} is a broken symlink: {file_path}")
+    _check_safe_win_path_str(file_path, label)
+    raw_p = Path(file_path).expanduser()
+    if raw_p.is_symlink():
+        raise ValueError(f"{label} must not be a symlink: {file_path}")
+    p = raw_p.resolve(strict=False)
+    if p.is_symlink():
+        raise ValueError(f"{label} must not be a symlink: {file_path}")
     if not p.exists():
         raise ValueError(f"File not found: {file_path}")
     if not p.is_file():
@@ -1626,13 +1640,15 @@ return { document: __docInfo(d) };
 @mcp.tool()
 async def photoshop_open_document(file_path: str) -> dict:
     """Mở file (PSD, PNG, JPG...). Nếu file đã mở thì chỉ chuyển sang file đó."""
-    if not isinstance(file_path, str) or not file_path.strip() or _has_control_chars(file_path):
-        return {"success": False, "error": "file_path is required and must not contain control characters"}
+    try:
+        clean_path = str(_validate_input_file_path(file_path, "file_path"))
+    except (OSError, ValueError) as error:
+        return {"success": False, "error": str(error)}
     return await jsx("open", r"""
 var f = new File(ARGS.file_path); if (!f.exists) throw new Error("File not found: " + ARGS.file_path);
 for (var i = 0; i < app.documents.length; i++) { try { if (app.documents[i].fullName.fsName.toLowerCase() == f.fsName.toLowerCase()) { app.activeDocument = app.documents[i]; return { document: __docInfo(app.documents[i]), already_open: true }; } } catch (e) {} }
 var d = app.open(f); return { document: __docInfo(d) };
-""", {"file_path": file_path})
+""", {"file_path": clean_path})
 
 
 @mcp.tool()
@@ -1741,8 +1757,18 @@ async def photoshop_360_shadow_lift_preview(file_paths: list[str], output_dir: s
     if not isinstance(output_dir, str) or not output_dir.strip():
         return {"success": False, "error": "output_dir is required."}
     try:
+        for raw_src in file_paths:
+            _check_safe_win_path_str(raw_src, "file_paths")
+            if Path(raw_src).expanduser().is_symlink():
+                raise ValueError(f"file_paths entry must not be a symlink: {raw_src}")
+        _check_safe_win_path_str(output_dir, "output_dir")
+        raw_dest = Path(output_dir).expanduser()
+        if raw_dest.is_symlink():
+            raise ValueError(f"output_dir must not be a symlink: {output_dir}")
         sources = [Path(value).expanduser().resolve(strict=True) for value in file_paths]
-        destination = Path(output_dir).expanduser().resolve()
+        destination = raw_dest.resolve()
+        if destination.exists() and not destination.is_dir():
+            raise ValueError(f"output_dir must be a directory: {destination}")
     except (OSError, TypeError, ValueError) as error:
         return {"success": False, "error": f"Invalid source or destination path: {error}"}
     if any(not source.is_file() or source.suffix.lower() != ".psd" for source in sources):
@@ -1995,8 +2021,6 @@ async def photoshop_place_image(file_path: str, name: str = "", x: Optional[_Num
                                 width: Optional[_NumInt] = None, height: Optional[_NumInt] = None) -> dict:
     """Chèn ảnh từ file thành Smart Object nhúng. x, y: góc trên-trái (px). width/height: kích thước mới (px);
     chỉ cho một trong hai thì giữ tỉ lệ. Không cho gì thì giữ kích thước/vị trí Photoshop tự đặt."""
-    if not isinstance(file_path, str) or not file_path.strip() or _has_control_chars(file_path):
-        return {"success": False, "error": "file_path is required without control characters"}
     if not isinstance(name, str) or _has_control_chars(name):
         return {"success": False, "error": "name must be a string without control characters"}
     for param, val in (("x", x), ("y", y)):
@@ -2005,6 +2029,10 @@ async def photoshop_place_image(file_path: str, name: str = "", x: Optional[_Num
     for param, val in (("width", width), ("height", height)):
         if val is not None and (not _is_finite_num(val) or val <= 0):
             return {"success": False, "error": f"{param} must be a finite number > 0"}
+    try:
+        clean_path = str(_validate_input_file_path(file_path, "file_path"))
+    except (OSError, ValueError) as error:
+        return {"success": False, "error": str(error)}
     return await jsx("Chèn ảnh", r"""
 var d = __doc(), f = new File(ARGS.file_path); if (!f.exists) throw new Error("File not found: " + ARGS.file_path);
 var desc = new ActionDescriptor(); desc.putPath(cTID("null"), f);
@@ -2013,7 +2041,7 @@ executeAction(cTID("Plc "), desc, DialogModes.NO);
 var l = d.activeLayer; if (ARGS.name) l.name = ARGS.name;
 __transform(l, ARGS);
 return { layer: __brief(l) };
-""", {"file_path": file_path, "name": name, "x": x, "y": y, "width": width, "height": height}, history=True)
+""", {"file_path": clean_path, "name": name, "x": x, "y": y, "width": width, "height": height}, history=True)
 
 
 @mcp.tool()

@@ -34,6 +34,14 @@ Claude Code: `claude mcp add photoshop -s user -- uv run --script "C:/Users/tron
   (xem trước file 7776px: ~2 s thay vì >120 s).
 - 2026-11-16: thêm `composite_object` — ghép vật vào ảnh trong 1 lần gọi (bóng, cân sáng, ám màu, hạt nhiễu,
   group tiếng Việt) và trả kèm ảnh xem trước cho agent (~15 s trên file 7776px).
+- Save và export nay xác minh file cục bộ tồn tại và không rỗng trước khi báo thành công; khi ghi vào đường dẫn đã có sẵn sẽ kiểm tra file có thay đổi so với trước khi ghi. Trả `verified` cùng `file_size_bytes`.
+  Preview `photoshop_export_image` mặc định JPEG; chỉ chọn PNG khi cần nền trong suốt.
+
+## Preview nâng vùng tối cho ảnh 360°
+
+`photoshop_360_shadow_lift_preview` chạy qua COM. Truyền `file_paths` (1–64 PSD tỷ lệ 2:1) và `output_dir` riêng. Tool chỉ giảm opacity của một adjustment Curves đang hiện, khớp chính xác `curve_layer_name` (mặc định `Curves - Toi dien anh low-key`), trên bản sao tạm. `lift_opacity` là **opacity đích của Curves** (25–75%, mặc định 50%), phải thấp hơn opacity cũ. `max_size=2000` mặc định xuất ảnh 2000×1000 nếu nguồn lớn hơn; `0` giữ kích thước gốc.
+
+Đóng các tài liệu Photoshop trước khi chạy. Tool không lưu PSD nguồn và từ chối ghi đè JPEG đã có. Nếu một cảnh lỗi, batch dừng; các preview đã xuất vẫn giữ nguyên. Đây là bản để duyệt tông, không tự sửa mask bầu trời, đường nối, hai cực hay vùng tối cục bộ. Duyệt cảnh đại diện trước khi áp dụng hàng loạt.
 
 ## Hướng dẫn cho agent
 
