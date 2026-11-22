@@ -5,6 +5,8 @@ const { createDispatcher } = require('../dispatcher.js');
 // Entirely synthetic fixtures; no customer documents, paths, or host captures.
 function fixture() {
   const calls = [];
+  const batchCalls = [];
+  let activeToolChecks = 0;
   const constants = {
     DocumentMode: { RGB: 'RGBColorMode', GRAYSCALE: 'grayscaleMode' },
     BitsPerChannelType: { EIGHT: 'eight', SIXTEEN: 'sixteen' },
@@ -23,8 +25,13 @@ function fixture() {
   const rulers = {};
   Object.defineProperty(rulers, 'rulerUnits', { get: () => 'rulerInches', set: () => { throw new Error('Must never change ruler units'); } });
   const ps = { constants, app: { documents: [doc], activeDocument: doc, version: '27.synthetic', preferences: { unitsAndRulers: rulers } },
-    core: { isModal: false, getActiveTool: async () => ({ isModal: false }), executeAsModal: () => { throw new Error('Reads must not acquire modal state'); } },
+    core: {
+      isModal: false,
+      getActiveTool: async () => { activeToolChecks++; return { isModal: false }; },
+      executeAsModal: () => { throw new Error('Reads must not acquire modal state'); }
+    },
     action: { batchPlay: async (descriptors, options) => {
+      batchCalls.push(descriptors);
       calls.push(...descriptors);
       assert.deepEqual(options, {});
       return descriptors.map(command => {
@@ -40,7 +47,12 @@ function fixture() {
       });
     } }
   };
-  return { ps, doc, text, smart, group, calls, dispatch: createDispatcher(ps, () => 1000) };
+  return {
+    ps, doc, text, smart, group, calls, batchCalls,
+    getActiveToolChecks: () => activeToolChecks,
+    resetCounts: () => { activeToolChecks = 0; batchCalls.length = 0; calls.length = 0; },
+    dispatch: createDispatcher(ps, () => 1000)
+  };
 }
 const job = (operation, args = {}) => ({ id: 'synthetic-job', operation, args, expires_at: 2000 });
 const expectedDoc = { name: 'Synthetic.psd', width: 1200.13, height: 800.44, resolution: 300, mode: 'rgb', bit_depth: 16,
@@ -63,7 +75,10 @@ test('empty session and missing build property match COM null values', async () 
   const f = fixture(); f.ps.app.documents = [];
   f.ps.action.batchPlay = async () => [{ _obj: 'error', result: -25922, message: 'Property unavailable' }];
   assert.deepEqual(await f.dispatch(job('get_session_info')), { success: true, is_running: true, version: '27.synthetic', build: null, ruler_units: 'inches', has_active_document: false, documents: [], active_document: null });
-  await assert.rejects(f.dispatch(job('get_selection_info')), /No open document/);
+  await assert.rejects(
+    f.dispatch(job('get_selection_info')),
+    err => /No open document/.test(err.message) && err.outcome_unknown === false
+  );
 });
 test('document tree exactly matches COM schema including masks, clipping and text truncation', async () => {
   const f = fixture();
@@ -77,6 +92,35 @@ test('document tree exactly matches COM schema including masks, clipping and tex
   // Primary active layer comes from AM target, not the first selected DOM layer (5).
   assert.equal(f.calls.filter(call => call._target[0]._property === 'layerID').length, 1);
   for (const call of f.calls.filter(call => /Mask/.test(call._target[0]._property))) assert.equal(call._target[2]._id, 11);
+  // N+1 elimination: getActiveTool called once, batchPlay called twice (layerID + single mask batch).
+  assert.equal(f.getActiveToolChecks(), 1);
+  assert.equal(f.batchCalls.length, 2);
+});
+test('empty activeLayers returns active_layer null without throwing; non-empty stale throws', async () => {
+  const f = fixture();
+  f.doc.activeLayers = [];
+  const res = await f.dispatch(job('get_active_document_info', { include_layers: false }));
+  assert.equal(res.active_layer, null);
+  assert.equal(f.calls.length, 0);
+
+  f.doc.activeLayers = [f.text];
+  f.ps.action.batchPlay = async () => [{ _obj: 'error', result: -25922, message: 'No target' }];
+  await assert.rejects(f.dispatch(job('get_active_document_info', { include_layers: false })), /đã thay đổi/);
+});
+test('batched mask queries propagate busy and non-25922 descriptor errors', async () => {
+  const f = fixture();
+  const origBatch = f.ps.action.batchPlay;
+  f.ps.action.batchPlay = async (descriptors, options) => {
+    if (descriptors[0]._target[0]._property === 'layerID') return origBatch(descriptors, options);
+    return descriptors.map((_, i) => i === 2 ? { _obj: 'error', result: 9, message: 'modal' } : { hasUserMask: false });
+  };
+  await assert.rejects(f.dispatch(job('get_active_document_info')), /Photoshop đang bận/);
+
+  f.ps.action.batchPlay = async (descriptors, options) => {
+    if (descriptors[0]._target[0]._property === 'layerID') return origBatch(descriptors, options);
+    return descriptors.map((_, i) => i === 1 ? { _obj: 'error', result: -1, message: 'Mask read error' } : { hasUserMask: false });
+  };
+  await assert.rejects(f.dispatch(job('get_active_document_info')), /Mask read error/);
 });
 test('UXP COLOR blend mode matches COM COLORBLEND without changing other enums', async () => {
   const f = fixture();
@@ -101,8 +145,10 @@ test('depth zero uses child_count only; negative depths unlimited; omit layers e
   assert.deepEqual(await f.dispatch(job('get_active_document_info', { include_layers: false })), { success: true, ...expectedDoc, active_layer: { id: 4, name: 'Caption', bounds: edges } });
   assert.equal(f.calls.length, 1);
 });
-test('selection absence and rounded outside-canvas bounds match COM', async () => {
+test('selection absence (null and undefined) and rounded outside-canvas bounds match COM', async () => {
   const f = fixture();
+  assert.deepEqual(await f.dispatch(job('get_selection_info')), { success: true, has_selection: false });
+  f.doc.selection.bounds = undefined;
   assert.deepEqual(await f.dispatch(job('get_selection_info')), { success: true, has_selection: false });
   f.doc.selection.bounds = f.text.bounds;
   assert.deepEqual(await f.dispatch(job('get_selection_info')), { success: true, has_selection: true, bounds: fullBounds });

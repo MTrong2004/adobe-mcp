@@ -3,8 +3,14 @@ import ast
 import asyncio
 import os
 from pathlib import Path
+import sys
 import unittest
 from unittest.mock import AsyncMock, patch
+
+_PS_DIR = str(Path(__file__).resolve().parent)
+if _PS_DIR not in sys.path:
+    sys.path.insert(0, _PS_DIR)
+
 from uxp_bridge import validate
 import uxp_tools
 

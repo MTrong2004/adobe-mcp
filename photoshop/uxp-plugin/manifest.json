@@ -11,5 +11,8 @@
     "preferredDockedSize": { "width": 300, "height": 380 },
     "preferredFloatingSize": { "width": 340, "height": 380 }
   }],
-  "requiredPermissions": { "network": { "domains": ["http://127.0.0.1:8766"] } }
+  "requiredPermissions": {
+    "network": { "domains": ["http://127.0.0.1:8766"] },
+    "localFileSystem": "fullAccess"
+  }
 }
