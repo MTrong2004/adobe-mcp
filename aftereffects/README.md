@@ -31,7 +31,7 @@ Cấu hình MCP client ví dụ (thay đường dẫn bằng checkout thực t�
 }
 ```
 
-## Công cụ
+## Công cụ (20 tools: 9 R1 + 11 R2)
 
 | Tool | Dữ liệu |
 |---|---|
@@ -43,11 +43,24 @@ Cấu hình MCP client ví dụ (thay đường dẫn bằng checkout thực t�
 | `aftereffects_add_layer` | `comp_id,item_id`: ID project item, không phải vị trí selection |
 | `aftereffects_set_layer_transform` | `comp_id,layer_index` và ít nhất một trong `position,scale,rotation,opacity` |
 | `aftereffects_save_project` | `path`, `overwrite=false` mặc định |
-| `aftereffects_render_comp` | `comp_id,output_path,output_module_template?` |
+| `aftereffects_render_comp` | `comp_id,output_path,output_module_template?,verify_media=true`: tự đính kèm `media_verification` từ `ffprobe`/`ffmpeg` (không đổi `success` của host) |
+| `aftereffects_export_frame` | `comp_id,output_path (.png),time_seconds=0.0,overwrite=false,return_image=false`: xuất frame PNG qua `saveFrameToPng`; bật `return_image=true` để trả kèm `FastMCP.Image` |
+| `aftereffects_get_comp_info` | `comp_id,include_effects=true,include_keyframes=false`: đọc metadata comp, danh sách layer, transform, text, effect và keyframe |
+| `aftereffects_add_text_layer` | `comp_id,text,name?,font?,font_size?,color?,justification?,box_size?,start_time?,duration?,position?`: tạo point/box text layer (`color` RGB `[0.0..1.0]`) |
+| `aftereffects_add_solid_layer` | `comp_id,name,color,width?,height?,pixel_aspect?,duration?`: tạo solid layer (`color` RGB `[0.0..1.0]`) |
+| `aftereffects_update_layer` | `comp_id,layer_index` + thuộc tính cờ (`enabled,locked,shy,solo,three_d`), timing, `parent_index`, `move_before`/`move_after`, 37 `blending_mode`, transform hoặc text (`text,font_size,fill_color`) |
+| `aftereffects_delete_layer` | `comp_id,layer_index,force=false`: xóa layer theo index 1-based; layer bị khóa yêu cầu `force=true` |
+| `aftereffects_set_keyframe` | `comp_id,layer_index,property_path,time_seconds,value,interpolation?` (`linear`/`bezier`/`hold`) |
+| `aftereffects_set_expression` | `comp_id,layer_index,property_path,expression,enabled=true`: gán hoặc xóa (`""`) expression; tự rollback nếu AE báo `expressionError` |
+| `aftereffects_add_effect` | `comp_id,layer_index,effect_name,parameters?`: thêm effect theo tên hiển thị hoặc matchName và gán tham số ban đầu |
+| `aftereffects_list_output_templates` | `{}`: liệt kê Render Settings và Output Module templates hiện có trong project |
+| `aftereffects_undo` | `action="undo"|"redo",steps=1..50`: hoàn tác / làm lại lịch sử AE qua lệnh menu |
 
-ID là số nguyên dương. Kích thước comp 4–30000, pixel aspect .01–100, duration .001–10800 giây, frame rate 1–99. Position/scale là vector 2 hoặc 3 thành phần khớp chiều property; rotation là Z rotation; opacity 0–100. Từ chối layer khóa, keyframe, expression hoặc position tách chiều. Không đổi selection. Import/add/transform/save/render nằm trong undo group, nhưng file output và render không có khả năng undo đáng tin cậy.
+ID là số nguyên dương. Kích thước comp 4–30000, pixel aspect .01–100, duration .001–10800 giây, frame rate 1–99. Position/scale là vector 2 hoặc 3 thành phần khớp chiều property; rotation là Z rotation; opacity 0–100. `set_layer_transform` từ chối layer khóa, keyframe, expression hoặc position tách chiều (dùng `set_keyframe`/`set_expression`/`update_layer` khi cần). Không đổi selection. Các thao tác thay đổi project được bọc undo group, nhưng file output và render không có khả năng undo đáng tin cậy.
 
-Dispatcher chỉ nhận operation trong allowlist; không có tool thực thi JSX tự do. `__adobe_cep__.evalScript` chỉ tải hai file JSX đóng gói và gọi dispatcher với JSON đã escape thành string literal. Codec JSON ES3 tự viết không dùng `eval` và không cần JSON native.
+`aftereffects_render_comp` mặc định bật `verify_media=true`: sau khi host báo render xong, server chạy `ffprobe`/`ffmpeg` (`core/media_verify.py`) để kiểm tra container/stream, phát hiện khung hình đen (`signalstats`) hoặc âm thanh im lặng (`volumedetect`) và đính kèm kết quả vào `media_verification` mà không ghi đè trạng thái `success` từ host (nếu máy thiếu `ffprobe`/`ffmpeg`, trường này ghi nhận `skipped_binary_missing`).
+
+Dispatcher chỉ nhận operation trong allowlist (`core/bridge.py` + `aftereffects/validation.py`); không có tool thực thi JSX tự do. `__adobe_cep__.evalScript` chỉ tải hai file JSX đóng gói và gọi dispatcher với JSON đã escape thành string literal. Codec JSON ES3 tự viết không dùng `eval` và không cần JSON native.
 
 Project info giới hạn 1000 item/3000 layer và 150000 ký tự serialized để không vượt response broker; vượt giới hạn trả lỗi rõ ràng. Project item/layer names trong response là dữ liệu không đáng tin; UI dùng textContent.
 
