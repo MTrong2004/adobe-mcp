@@ -12,23 +12,40 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--skip-protocol", action="store_true")
     args = parser.parse_args()
-    commands = [[sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"]]
+    commands = []
     uv = shutil.which("uv")
     missing = []
-    for folder in ("core", "aftereffects/tests", "photoshop"):
+    if not uv:
+        missing.append("uv missing: isolated Python and protocol suites unavailable")
+    for folder in ("tests", "core", "aftereffects/tests", "premiere/tests", "photoshop"):
         if list((ROOT / folder).glob("test_*.py")):
-            commands.append([sys.executable, "-m", "unittest", "discover", "-s", folder, "-p", "test_*.py"])
+            if uv:
+                uv_deps = ["--with", "mcp==1.30.0"]
+                if folder == "photoshop":
+                    uv_deps.extend(["--with", "comtypes==1.5.0"])
+                commands.append(
+                    [
+                        uv,
+                        "run",
+                        "--no-project",
+                        *uv_deps,
+                        "python",
+                        "-m",
+                        "unittest",
+                        "discover",
+                        "-s",
+                        folder,
+                        "-p",
+                        "test_*.py",
+                    ]
+                )
         else:
             missing.append(f"{folder}: required Python unit suite missing")
-    uv = shutil.which("uv")
     premiere_protocol = ROOT / "premiere" / "test_server.py"
     if not premiere_protocol.is_file():
         missing.append("premiere/test_server.py: required schema protocol suite missing")
-    elif not args.skip_protocol:
-        if uv:
-            commands.append([uv, "run", "--script", str(premiere_protocol)])
-        else:
-            missing.append("uv missing: Premiere SDK schema suite unavailable")
+    elif not args.skip_protocol and uv:
+        commands.append([uv, "run", "--script", str(premiere_protocol)])
     node = shutil.which("node")
     for folder in ("aftereffects", "premiere", "photoshop"):
         suites = sorted([*(ROOT / folder).rglob("*.test.js"), *(ROOT / folder).rglob("*.test.cjs")])
@@ -38,12 +55,11 @@ def main():
             missing.append(f"{folder}: node unavailable")
         else:
             commands.append([node, "--test", *map(str, suites)])
-    if not args.skip_protocol:
-        uv = shutil.which("uv")
-        if uv:
-            commands.append([uv, "run", "--script", str(ROOT / "scripts" / "mcp_smoke.py")])
-        else:
-            missing.append("uv missing: real MCP protocol suite unavailable")
+    if not args.skip_protocol and uv:
+        commands.append([uv, "run", "--script", str(ROOT / "scripts" / "mcp_smoke.py")])
+    skill_generator = ROOT / "scripts" / "generate_skills.py"
+    if skill_generator.is_file():
+        commands.append([sys.executable, str(skill_generator), "--check"])
     failed = bool(missing)
     for message in missing:
         print(f"FAIL {message}", file=sys.stderr)
