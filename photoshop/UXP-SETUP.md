@@ -53,7 +53,7 @@ python -m py_compile server.py uxp_bridge.py uxp_tools.py
 node --test uxp-plugin/tests/plugin.test.js
 ```
 
-Bản sao entry point trước tích hợp: `server.py.bak-before-uxp-20261117`. Muốn tắt UXP, bỏ biến `PS_UXP_ENABLED` khỏi môi trường MCP rồi khởi động lại MCP; không cần sửa mã hay `lib.jsx`. Giữ nguyên các file `.bak`.
+Các bản sửa trước khi tích hợp UXP được lưu trong lịch sử Git. Muốn tắt UXP, bỏ biến `PS_UXP_ENABLED` khỏi môi trường MCP rồi khởi động lại MCP; không cần sửa mã hay `lib.jsx`.
 
 ## Tài liệu Adobe
 
