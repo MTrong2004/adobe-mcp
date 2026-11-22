@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 import core.bridge as bridge_mod
 from core.bridge import (
+    AUDIT_KEYS,
     Broker,
     BridgeHandler,
     BridgeServer,
@@ -1273,6 +1274,299 @@ class HardeningTests(unittest.TestCase):
                         continue
                     if top and top != "core":
                         self.assertIn(top, sys.stdlib_module_names, msg=f"Non-stdlib import {top} in {path}")
+
+
+class LongRenderLeaseTests(unittest.TestCase):
+    def test_long_render_submit_heartbeat_status_and_result(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "aftereffects-state.json"
+            broker = Broker("aftereffects", state_path)
+            broker.next()
+
+            sub = broker.submit("session_info", {}, lease_seconds=0.12, max_lease=2.0, claim_timeout=1.0)
+            self.assertTrue(sub["success"])
+            job_id = sub["job_id"]
+            self.assertEqual(sub["status"], "queued")
+
+            # While queued, heartbeat returns not_claimed without breaking state, and /status reports queued.
+            pre_hb = broker.heartbeat(job_id)
+            self.assertFalse(pre_hb["success"])
+            self.assertEqual(pre_hb["error"]["code"], "not_claimed")
+            self.assertFalse(pre_hb["outcome_unknown"])
+            st_q = broker.status(job_id)
+            self.assertEqual(st_q["status"], "queued")
+            self.assertFalse(st_q["done"])
+
+            # Claim via /next -> state.json pending remains strictly 4 keys, returned job includes lease_seconds.
+            nxt = broker.next()
+            job = nxt["job"]
+            self.assertIsNotNone(job)
+            self.assertEqual(job["id"], job_id)
+            self.assertEqual(job["lease_seconds"], 0.12)
+            disk = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(set(disk["pending"].keys()), {"id", "operation", "args", "expires_at"})
+
+            # Renew lease past initial 0.12s window and simulate >10s since last /next poll.
+            with broker.condition:
+                broker.last_poll = time.monotonic() - 15
+            for _ in range(4):
+                time.sleep(0.06)
+                hb = broker.heartbeat(job_id)
+                self.assertTrue(hb["success"])
+                self.assertTrue(hb["extended"])
+                self.assertGreater(hb["deadline_remaining"], 0.0)
+            st_r = broker.status(job_id)
+            self.assertEqual(st_r["status"], "running")
+            self.assertFalse(st_r["done"])
+            self.assertEqual(st_r["heartbeat_count"], 4)
+            h = broker.health()
+            self.assertTrue(h["plugin_connected"])
+            self.assertEqual(h["active_operation"], "session_info")
+            self.assertEqual(h["heartbeat_count"], 4)
+            self.assertIsNotNone(h["deadline_remaining"])
+            self.assertIsNotNone(h["max_remaining"])
+            st_summary = broker.status()
+            self.assertEqual(st_summary["status"], "running")
+            self.assertEqual(st_summary["active_job_id"], job_id)
+
+            # Deliver result -> /status returns completed + exact result, /health becomes idle.
+            final_res = {"success": True, "data": {"rendered": True}}
+            self.assertEqual(broker.result(job_id, final_res), {"success": True})
+            st_done = broker.status(job_id)
+            self.assertEqual(st_done["status"], "completed")
+            self.assertTrue(st_done["done"])
+            self.assertFalse(st_done["outcome_unknown"])
+            self.assertEqual(st_done["result"], final_res)
+            # Late heartbeat after completion returns already_completed.
+            post_hb = broker.heartbeat(job_id)
+            self.assertEqual(post_hb["error"]["code"], "already_completed")
+            self.assertFalse(post_hb["outcome_unknown"])
+            h_idle = broker.health()
+            self.assertFalse(h_idle["busy"])
+            self.assertIsNone(h_idle["active_operation"])
+            self.assertIsNone(h_idle["heartbeat_count"])
+
+    def test_heartbeat_lease_expiry_fails_closed_and_late_result_reconciles(self):
+        broker = Broker("aftereffects")
+        broker.next()
+        sub = broker.submit("session_info", {}, lease_seconds=0.06, max_lease=2.0, claim_timeout=1.0)
+        job_id = sub["job_id"]
+        self.assertIsNotNone(broker.next()["job"])
+
+        time.sleep(0.10)
+        # Expiry reaped on /health and /status -> fail closed outcome_unknown=True.
+        h = broker.health()
+        self.assertTrue(h["outcome_unknown"])
+        self.assertFalse(h["job_active"])
+        st = broker.status(job_id)
+        self.assertEqual(st["status"], "outcome_unknown")
+        self.assertTrue(st["done"])
+        self.assertTrue(st["outcome_unknown"])
+
+        # Late heartbeat MUST fail closed and never clear unknown.
+        late_hb = broker.heartbeat(job_id)
+        self.assertFalse(late_hb["success"])
+        self.assertEqual(late_hb["error"]["code"], "timeout")
+        self.assertTrue(late_hb["outcome_unknown"])
+        self.assertTrue(broker.health()["outcome_unknown"])
+
+        # Late /result resolves outcome_unknown cleanly.
+        self.assertEqual(broker.result(job_id, {"success": True, "late": 1}), {"success": True})
+        self.assertFalse(broker.health()["busy"])
+        self.assertEqual(broker.status(job_id)["status"], "completed")
+
+        # Also verify clear_unknown -> status='cleared' -> stale /result reconciliation.
+        broker.next()
+        sub2 = broker.submit("session_info", {}, lease_seconds=0.05, max_lease=2.0, claim_timeout=1.0)
+        job_id2 = sub2["job_id"]
+        self.assertIsNotNone(broker.next()["job"])
+        time.sleep(0.08)
+        cleared = broker.clear_unknown(job_id2)
+        self.assertTrue(cleared["cleared"])
+        st_cleared = broker.status(job_id2)
+        self.assertEqual(st_cleared["status"], "cleared")
+        self.assertTrue(st_cleared["done"])
+        self.assertTrue(st_cleared["outcome_unknown"])
+        self.assertEqual(broker.result(job_id2, {"success": True, "late": 2}), {"success": True, "stale": True})
+        self.assertEqual(broker.status(job_id2)["status"], "completed")
+
+    def test_heartbeat_capped_by_max_lease(self):
+        broker = Broker("premiere")
+        broker.next()
+        sub = broker.submit("session_info", {}, lease_seconds=0.15, max_lease=0.22, claim_timeout=1.0)
+        job_id = sub["job_id"]
+        self.assertIsNotNone(broker.next()["job"])
+
+        time.sleep(0.11)
+        hb1 = broker.heartbeat(job_id)
+        self.assertTrue(hb1["success"])
+        self.assertTrue(hb1["extended"])
+        self.assertLessEqual(hb1["max_remaining"], 0.22)
+        self.assertAlmostEqual(hb1["deadline_remaining"], hb1["max_remaining"], delta=0.01)
+
+        # Already pinned to max_deadline -> subsequent heartbeat reports extended=False.
+        hb2 = broker.heartbeat(job_id)
+        self.assertTrue(hb2["success"])
+        self.assertFalse(hb2["extended"])
+
+        # Once max_lease elapses without /result, broker fails closed into outcome_unknown=True.
+        time.sleep(0.15)
+        st = broker.status(job_id)
+        self.assertEqual(st["status"], "outcome_unknown")
+        self.assertTrue(st["outcome_unknown"])
+
+    def test_submit_unclaimed_expiry_not_dispatched(self):
+        broker = Broker("aftereffects")
+        broker.next()
+        sub = broker.submit("session_info", {}, lease_seconds=0.5, max_lease=2.0, claim_timeout=0.05)
+        job_id = sub["job_id"]
+        time.sleep(0.08)
+
+        # /next must reap and return job=None.
+        self.assertIsNone(broker.next()["job"])
+        self.assertFalse(broker.health()["busy"])
+        st = broker.status(job_id)
+        self.assertEqual(st["status"], "unclaimed_timeout")
+        self.assertTrue(st["done"])
+        self.assertFalse(st["outcome_unknown"])
+        self.assertEqual(st["result"]["error"]["code"], "timeout")
+
+    def test_submit_heartbeat_validation_cors_and_audit_sanitization(self):
+        token_sentinel = "SECRET_LONG_RENDER_TOKEN_" + ("x" * 24)
+        arg_sentinel = "C:/secret/comp_name.mov"
+        result_sentinel = "SECRET_RENDER_OUTPUT_BYTES"
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = root / ".runtime"
+            runtime.mkdir(parents=True, exist_ok=True)
+            with patch.object(bridge_mod, "ROOT", root):
+                srv = BridgeServer(
+                    "aftereffects",
+                    0,
+                    token_sentinel,
+                    state_path=runtime / "aftereffects-state.json",
+                    validate_fn=lambda op, args: args,
+                )
+                thread = threading.Thread(target=srv.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    def http_req(method, path, body=None, headers=None):
+                        conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=2)
+                        hdrs = {"Authorization": f"Bearer {token_sentinel}", "Content-Type": "application/json"}
+                        hdrs.update(headers or {})
+                        conn.request(method, path, body=body, headers=hdrs)
+                        resp = conn.getresponse()
+                        raw = resp.read()
+                        conn.close()
+                        return resp.status, dict(resp.getheaders()), json.loads(raw) if raw else None
+
+                    # Sync /call timeout=301 MUST stay rejected.
+                    self.assertEqual(
+                        http_req("POST", "/call", json.dumps({"operation": "session_info", "args": {}, "timeout": 301}))[2]["error"]["code"],
+                        "validation_error",
+                    )
+
+                    # CORS preflight: allow /submit, /heartbeat, /status; keep /clear-unknown 404.
+                    for ep in ("/submit", "/heartbeat", "/status", "/status?job_id=" + ("a" * 32)):
+                        st_opt, hdrs_opt, _ = http_req(
+                            "OPTIONS",
+                            ep,
+                            headers={"Origin": "null", "Authorization": "", "Access-Control-Request-Headers": "authorization,content-type"},
+                        )
+                        self.assertEqual(st_opt, 204, ep)
+                        self.assertEqual(hdrs_opt.get("Access-Control-Allow-Origin"), "null")
+                    self.assertEqual(
+                        http_req("OPTIONS", "/clear-unknown", headers={"Origin": "null", "Authorization": ""})[0],
+                        404,
+                    )
+
+                    # HTTP 400 validation errors on bad /submit, /heartbeat, /status query params.
+                    self.assertEqual(http_req("POST", "/submit", json.dumps({"operation": "session_info", "args": {}, "unknown": 1}))[0], 400)
+                    self.assertEqual(http_req("POST", "/heartbeat", json.dumps({"id": "a" * 32, "extra": 1}))[0], 400)
+                    self.assertEqual(http_req("GET", "/status?unknown=1")[0], 400)
+                    self.assertEqual(http_req("GET", "/status?job_id=")[0], 400)
+                    self.assertEqual(http_req("GET", "/status?job_id=a&job_id=b")[0], 400)
+
+                    # Broker-level validation bounds on /submit and /heartbeat.
+                    self.assertEqual(http_req("GET", "/next")[0], 200)
+                    self.assertEqual(
+                        http_req("POST", "/submit", json.dumps({"operation": "session_info", "args": {}, "lease_seconds": 301}))[2]["error"]["code"],
+                        "validation_error",
+                    )
+                    self.assertEqual(
+                        http_req("POST", "/submit", json.dumps({"operation": "session_info", "args": {}, "lease_seconds": 10, "max_lease": 5}))[2]["error"]["code"],
+                        "validation_error",
+                    )
+                    self.assertEqual(
+                        http_req("POST", "/submit", json.dumps({"operation": "session_info", "args": {}, "max_lease": 14401}))[2]["error"]["code"],
+                        "validation_error",
+                    )
+                    self.assertEqual(
+                        http_req("POST", "/heartbeat", json.dumps({"id": "a" * 32, "extend_seconds": 301}))[2]["error"]["code"],
+                        "validation_error",
+                    )
+
+                    # Full lifecycle via HTTP + sanitized audit verification.
+                    sub_status, _, sub_body = http_req(
+                        "POST",
+                        "/submit",
+                        json.dumps({
+                            "operation": "render_comp",
+                            "args": {"secret_path": arg_sentinel},
+                            "lease_seconds": 0.2,
+                            "max_lease": 5.0,
+                            "claim_timeout": 2.0,
+                        }),
+                    )
+                    self.assertEqual(sub_status, 200)
+                    job_id = sub_body["job_id"]
+                    nxt_job = http_req("GET", "/next")[2]["job"]
+                    self.assertEqual(nxt_job["id"], job_id)
+                    hb_status, _, hb_body = http_req("POST", "/heartbeat", json.dumps({"id": job_id}))
+                    self.assertEqual(hb_status, 200)
+                    self.assertTrue(hb_body["success"])
+                    st_status, _, st_body = http_req("GET", f"/status?job_id={job_id}")
+                    self.assertEqual(st_status, 200)
+                    self.assertEqual(st_body["status"], "running")
+                    res_status, _, res_body = http_req(
+                        "POST",
+                        "/result",
+                        json.dumps({"id": job_id, "result": {"success": True, "secret_res": result_sentinel}}),
+                    )
+                    self.assertEqual(res_status, 200)
+                    self.assertTrue(res_body["success"])
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+                    thread.join()
+
+            audit_path = runtime / "aftereffects-audit.jsonl"
+            raw_audit = audit_path.read_text(encoding="utf-8")
+            for forbidden in ("Authorization", "Bearer", token_sentinel, arg_sentinel, result_sentinel):
+                self.assertNotIn(forbidden, raw_audit)
+            entries = [json.loads(line) for line in raw_audit.splitlines() if line.strip()]
+            events = set()
+            for entry in entries:
+                self.assertEqual(set(entry.keys()), set(AUDIT_KEYS))
+                events.add(entry["event"])
+            self.assertTrue({"job_submitted", "job_claimed", "job_heartbeat", "job_result"} <= events)
+            self.assertNotIn("status", events)
+
+    def test_submit_broker_restart_recovers_as_outcome_unknown(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "aftereffects-state.json"
+            b1 = Broker("aftereffects", state_path)
+            b1.next()
+            sub = b1.submit("session_info", {}, lease_seconds=5.0, max_lease=60.0)
+            job_id = sub["job_id"]
+            self.assertIsNotNone(b1.next()["job"])
+
+            b2 = Broker("aftereffects", state_path)
+            self.assertTrue(b2.health()["outcome_unknown"])
+            self.assertEqual(b2.status(job_id)["status"], "outcome_unknown")
+            self.assertEqual(b2.heartbeat(job_id)["error"]["code"], "timeout")
+            self.assertTrue(b2.heartbeat(job_id)["outcome_unknown"])
 
 
 if __name__ == "__main__":

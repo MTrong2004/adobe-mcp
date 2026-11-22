@@ -10,7 +10,7 @@ import sys
 from typing import Annotated, Any, Literal
 
 from mcp.server.fastmcp import FastMCP, Image
-from pydantic import AfterValidator, Field
+from pydantic import AfterValidator, Field, StrictInt
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core.bridge import validate_operation
@@ -125,13 +125,14 @@ def premiere_export_sequence(
     output_path: AbsolutePathText,
     preset_path: EprPathText,
     verify_media: StrictBool = True,
+    max_wait_seconds: Annotated[StrictInt, Field(ge=1, le=14400)] = 300,
 ) -> dict:
-    """Immediate export with existing .epr preset to new absolute path; verify nonempty output. Timeout may leave export running; never blindly retry."""
-    res = client.call(
-        "export_sequence",
-        {"sequence_id": sequence_id, "output_path": output_path, "preset_path": preset_path},
-        timeout=300,
-    )
+    """Immediate export with existing .epr preset to new absolute path; verify nonempty output. max_wait_seconds > 300 uses broker lease/heartbeat/status polling up to 14400s. Timeout may leave export running; never blindly retry."""
+    args = {"sequence_id": sequence_id, "output_path": output_path, "preset_path": preset_path}
+    if max_wait_seconds <= 300:
+        res = client.call("export_sequence", args, timeout=max_wait_seconds)
+    else:
+        res = client.call_long("export_sequence", args, max_lease=max_wait_seconds, max_wait_seconds=max_wait_seconds)
     if verify_media and isinstance(res, dict) and res.get("success") is True:
         res = dict(res)
         data = res.get("data") if isinstance(res.get("data"), dict) else {}

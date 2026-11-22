@@ -192,12 +192,16 @@ def aftereffects_render_comp(
     output_path: AbsolutePathText,
     output_module_template: NonEmptyText | None = None,
     verify_media: StrictBool = True,
+    max_wait_seconds: Annotated[StrictInt, Field(ge=1, le=14400)] = 300,
 ) -> dict:
-    """Render one comp to a new single movie file; never overwrites. Existing queue flags are restored. Synchronous render may outlast timeout: inspect AE/output before retrying."""
+    """Render one comp to a new single movie file; never overwrites. Existing queue flags are restored. max_wait_seconds > 300 uses broker lease/heartbeat/status polling up to 14400s. Timeout may leave render running: inspect AE/output before retrying."""
     args: dict = {"comp_id": comp_id, "output_path": output_path}
     if output_module_template is not None:
         args["output_module_template"] = output_module_template
-    res = bridge.call("render_comp", args, timeout=300)
+    if max_wait_seconds <= 300:
+        res = bridge.call("render_comp", args, timeout=max_wait_seconds)
+    else:
+        res = bridge.call_long("render_comp", args, max_lease=max_wait_seconds, max_wait_seconds=max_wait_seconds)
     if verify_media and isinstance(res, dict) and res.get("success") is True:
         res = dict(res)
         data = res.get("data") if isinstance(res.get("data"), dict) else {}

@@ -1,6 +1,6 @@
 # Premiere MCP — UXP, Premiere 26+
 
-Python FastMCP stdio server using the root `core.client.BridgeClient('premiere')`, authenticated broker default `127.0.0.1:8768`, and official `require('premierepro')` UXP APIs. Installed Premiere26.0.1 is the target. No CEP dependency.
+Python FastMCP stdio server using `core.client.BridgeClient('premiere', validate_fn=validate_premiere_operation)`, authenticated broker default `127.0.0.1:8768`, and official `require('premierepro')` UXP APIs. Installed Premiere 26.0.1 is the target. No CEP dependency.
 
 ## Setup (manual plugin load required)
 
@@ -11,25 +11,41 @@ Python FastMCP stdio server using the root `core.client.BridgeClient('premiere')
 5. Enter broker token in password field, click **Kết nối**. Keep panel/session open until pending results are acknowledged. Token remains only in panel memory; reload requires reentry. Never reload to retry an operation whose outcome is unknown.
 6. MCP client command: `uv run "C:/Users/trong/VS Code/adobe-mcp/premiere/server.py"` (PEP723 installs pinned `mcp==1.30.0`). Use absolute path; stdio only. Broker is separate.
 
-Plugin requests only loopback8768 and full filesystem access for file readback. It does not depend on browser CORS; UXP network permission controls fetch. Do not replace it with a browser web page. Full filesystem permission is required for native import/export/save paths and verification. UI uses plain text rendering and CSS color tokens.
+Plugin requests only loopback 8768 and full filesystem access for file readback. It does not depend on browser CORS; UXP network permission controls fetch. Do not replace it with a browser web page. Full filesystem permission is required for native import/export/save paths and verification. UI uses plain text rendering and CSS color tokens.
 
-## Tools
+## Tools (18 total)
 
+### Session, Inspection & Project Organization
 - `premiere_health`: broker health, plugin connection, busy/unknown state and last receipt.
 - `premiere_session_info`: read-only UXP capabilities and active-project presence.
-- `premiere_project_info`: project, recursive items (max10000), actual `getId()` strings, media paths, sequence GUIDs/tracks/duration.
-- `premiere_import_media(paths, bin_name?)`: absolute existing sources; named root bin reused or created transactionally; new item IDs and source paths verified. Partial imports return structured failure plus verified imported items. Do not automatically retry.
-- `premiere_create_sequence(name,item_node_ids)`: nonempty media clip IDs from inventory/import; official createSequenceFromMedia. New sequence GUID/name checked.
-- `premiere_insert_clip(sequence_id,project_item_id,track_type,track_index,time_seconds,companion_track_index?)`: zero-based **existing** destination tracks, ripple insert with limitShift true. Mixed AV requires explicit opposite stream companion index; no silent audio insertion/undocumented negative-index suppression. Single-stream source uses primary track. Verifies source ID/start-time increase on each destination. Timeline may snap to frames; readback tolerance0.05sec. Track creation and stream-only extraction from mixed media are unsupported.
-- `premiere_export_sequence(sequence_id,output_path,preset_path)`: existing `.epr` preset, new absolute output. Uses IMMEDIATELY (25.6 API), no AME launch or26.3 queue calls. Returns success only after API returns true and a nonempty output exists. Does not decode/check media integrity; inspect output before production delivery. Long exports can outlive300sec broker deadline; check host/output/late receipt instead of resubmitting.
-- `premiere_save_project(path,overwrite=False)`: Save As; new copy becomes active. Explicit overwrite opt-in for existing file. Checks active path and nonempty disk file. Readback checks do not eliminate external filesystem races.
+- `premiere_project_info`: project, recursive items (max 10000), actual `getId()` strings, media paths (`null` for synthetic/non-file/sequence clips), sequence GUIDs/tracks/duration.
+- `premiere_get_sequence_info(sequence_id?)`: inspect active or specified sequence metadata, tracks, and ordered clips (`clip_index`, timings, `project_item_id`, `enabled`).
+- `premiere_import_media(paths, bin_name?)`: absolute existing sources; named root bin reused or created transactionally; new or already-present canonicalized items verified.
+- `premiere_create_bin(name, parent_bin_id?)`: create a new project bin at root or under `parent_bin_id`.
+- `premiere_create_sequence(name, item_node_ids)`: nonempty media clip IDs from inventory/import; official `createSequenceFromMedia`.
+- `premiere_create_empty_sequence(name, preset_path?)`: create an empty sequence by name, optionally from an existing `.sqpreset` file.
+- `premiere_save_project(path, overwrite=False)`: Save As to `.prproj` path; saved copy becomes active. Explicit overwrite opt-in for existing file.
 
-All errors use `{success:false,error:{code,message},outcome_unknown?:boolean}`. Requests serialize; expiry uses Unix epoch **seconds**. Received job IDs are never executed twice in a panel session. A result is retained in memory until authenticated POST acknowledgment; network retries send only the receipt. No persistence of pending receipts across UXP reload/application crash: broker preserves uncertain job state; manually reconcile with app/output/health before any retry. Stop receiving does not cancel a running host operation.
+### Timeline Editing & Clip Properties
+- `premiere_insert_clip(sequence_id, project_item_id, track_type, track_index, time_seconds, companion_track_index?)`: zero-based **existing** destination tracks, ripple insert (`limitShift=true`). Mixed AV requires explicit `companion_track_index`; single-stream clips forbid `companion_track_index`.
+- `premiere_overwrite_clip(sequence_id, project_item_id, track_type, track_index, time_seconds, companion_track_index?)`: non-rippling overwrite onto existing zero-based track(s); same stream/track rules as `insert_clip`.
+- `premiere_remove_clip(sequence_id, track_type, track_index, clip_index, ripple=False)`: remove clip at `(track_type, track_index, clip_index)` with optional ripple.
+- `premiere_move_clip(sequence_id, track_type, track_index, clip_index, new_time_seconds, target_track_index?)`: move clip in time and optionally across tracks on the same media type.
+- `premiere_trim_clip(sequence_id, track_type, track_index, clip_index, start_seconds?, end_seconds?, in_point_seconds?, out_point_seconds?)`: adjust timeline start/end and/or source in/out points (requires at least one bound, `end > start`, `out_point > in_point`).
+- `premiere_set_clip_properties(sequence_id, track_type, track_index, clip_index, opacity?, position?, scale?, rotation?, volume_db?, enabled?)`: set static (non-keyframed) properties; `position` is normalized `[0.0..1.0]` `PointF`. Video props reject `"audio"` tracks; `volume_db` rejects `"video"` tracks.
+- `premiere_undo(steps=1, redo=False)`: capability-gated undo/redo (Premiere Pro 26 UXP returns `unsupported` when no programmatic `project.undo()` API is exposed).
+
+### Export & Visual Feedback
+- `premiere_export_frame(output_path, sequence_id?, time_seconds?, width?, height?, overwrite=False)`: export a single frame to `.jpg`/`.jpeg` (recommended default for quick visual checks) or `.png`; `sequence_id=None` targets active sequence and `time_seconds=None` exports at playhead.
+- `premiere_export_sequence(sequence_id, output_path, preset_path, verify_media=True, max_wait_seconds=300)`: existing `.epr` preset, new absolute output. Uses `ExportType.IMMEDIATELY` (25.6/26.0.x API) and verifies nonempty output (`verify_media=True` attaches `media_verification`). Default `max_wait_seconds=300` uses synchronous `/call`; values `301..14400` use `/submit` + UXP `/heartbeat` lease extension + `/status` polling (failing closed with `outcome_unknown: true` if lease/wait expires).
+
+All errors use `{success:false,error:{code,message},outcome_unknown?:boolean}`. Requests serialize; expiry uses Unix epoch **seconds**. Received job IDs are never executed twice in a panel session (bounded FIFO cache of 2000 IDs). A result is delivered immediately after execution and retained in memory on failure until authenticated POST acknowledgment (or `unknown_job`/`conflicting_result` reconciliation).
 
 ## Verification
 
-`node --test premiere/tests/*.test.js`
+- `uv run --script premiere/test_server.py`
+- `uv run --with mcp==1.30.0 python -m unittest discover -s premiere/tests -p "test_*.py" -v`
+- `node --test premiere/tests/plugin.test.js`
+- `uv run --script scripts/mcp_smoke.py --app premiere`
 
-`uv run premiere/test_server.py` (SDK stdio handshake/list-tools; no live Premiere mutation).
-
-Mocks follow the real official API shapes, and are **not live verification**. Loading through UDT and exercising real project/import/insert/export/save is a separate manual acceptance step. Read [API notes](API-NOTES.md) for sources, version gates, and limitations. No claim of production live acceptance until those host checks pass.
+Mocks follow the real official API shapes, and are **not live verification**. Loading through UDT and exercising real Premiere Pro 26.0.1 is a separate manual acceptance step. Read [API notes](API-NOTES.md) for sources, version gates, and limitations.

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from collections import deque
+from collections import OrderedDict, deque
 import contextlib
 from datetime import datetime, timezone
 import errno
@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 try:
     import msvcrt
@@ -29,6 +30,11 @@ DEFAULT_PORTS = {"photoshop": 8766, "aftereffects": 8767, "premiere": 8768}
 ROOT = Path(__file__).resolve().parent.parent
 MAX_BODY = 1024 * 1024
 MAX_TIMEOUT = 300
+MIN_LEASE_SECONDS = 0.05
+DEFAULT_CLAIM_TIMEOUT = 30.0
+DEFAULT_LEASE_SECONDS = 60.0
+DEFAULT_MAX_LEASE = 3600.0
+MAX_LONG_LEASE = 14400.0
 MAX_RESPONSE = MAX_BODY + 4096
 MAX_STATE = 12 * MAX_BODY
 MAX_RECEIPTS = 64
@@ -553,6 +559,7 @@ class Broker:
         self.last_poll = None
         self.receipts = {}  # Bounded acknowledgments allow safe /result delivery retries.
         self.cleared_ids = deque(maxlen=MAX_RECEIPTS)
+        self.unclaimed_expired = OrderedDict()
         self.state_path = Path(state_path) if state_path else None
         self.lock_path = self.state_path.parent / f"{self.app}-state.lock" if self.state_path else None
         self.lock_timeout = float(lock_timeout)
@@ -672,10 +679,62 @@ class Broker:
                         except OSError:
                             pass
 
+    def _reap_expired_locked(self, now=None):
+        if now is None:
+            now = time.monotonic()
+        job = self.active
+        if not job or job["unknown"] or now < job["deadline"]:
+            return False
+        if job["claimed"]:
+            job["unknown"] = True
+            self._audit(
+                "call_timeout",
+                job_id=job["id"],
+                operation=job["operation"],
+                status="outcome_unknown",
+                duration_ms=_elapsed_ms(job.get("created_at")),
+                outcome_unknown=True,
+            )
+            self.condition.notify_all()
+            return True
+        self.active = None
+        err = error(
+            "timeout",
+            "The panel did not claim the job before its deadline. No operation was dispatched.",
+            outcome_unknown=False,
+            job_id=job["id"],
+        )
+        self.unclaimed_expired[job["id"]] = {"operation": job["operation"], "result": err}
+        while len(self.unclaimed_expired) > MAX_RECEIPTS:
+            self.unclaimed_expired.popitem(last=False)
+        self._audit(
+            "call_timeout",
+            job_id=job["id"],
+            operation=job["operation"],
+            status="unclaimed_timeout",
+            duration_ms=_elapsed_ms(job.get("created_at")),
+            outcome_unknown=False,
+        )
+        self.condition.notify_all()
+        return True
+
     def health(self):
         with self.condition:
-            recent_poll = self.last_poll is not None and (time.monotonic() - self.last_poll) < 10
+            now = time.monotonic()
+            self._reap_expired_locked(now)
+            recent_poll = self.last_poll is not None and (now - self.last_poll) < 10
             job_active = bool(self.active and self.active["claimed"] and not self.active["unknown"])
+            active = self.active
+            deadline_remaining = (
+                max(0.0, active["deadline"] - now)
+                if (active and not active["unknown"] and active.get("deadline"))
+                else None
+            )
+            max_remaining = (
+                max(0.0, active["max_deadline"] - now)
+                if (active and not active["unknown"] and active.get("max_deadline") is not None)
+                else None
+            )
             return {
                 "success": True,
                 "ok": True,
@@ -683,14 +742,322 @@ class Broker:
                 "port": self.port,
                 "protocol": 1,
                 "plugin_connected": recent_poll or job_active,
-                "busy": self.active is not None,
+                "busy": active is not None,
                 "job_active": job_active,
-                "active_job_id": self.active["id"] if self.active else None,
-                "outcome_unknown": bool(self.active and self.active["unknown"]),
+                "active_job_id": active["id"] if active else None,
+                "active_operation": active["operation"] if active else None,
+                "heartbeat_count": active.get("heartbeat_count", 0) if active else None,
+                "deadline_remaining": deadline_remaining,
+                "max_remaining": max_remaining,
+                "outcome_unknown": bool(active and active["unknown"]),
                 "last_result": (
                     {"job_id": next(reversed(self.receipts)), "result": self.receipts[next(reversed(self.receipts))]}
                     if self.receipts else None
                 ),
+            }
+
+    def status(self, job_id=None):
+        if job_id is not None:
+            try:
+                job_id = text(job_id, "job_id")
+            except ValidationError as exc:
+                return error("validation_error", str(exc), outcome_unknown=False)
+        with self.condition:
+            now = time.monotonic()
+            self._reap_expired_locked(now)
+            if job_id is None:
+                recent_poll = self.last_poll is not None and (now - self.last_poll) < 10
+                job_active = bool(self.active and self.active["claimed"] and not self.active["unknown"])
+                active = self.active
+                if active is None:
+                    active_status = "idle"
+                elif active["unknown"]:
+                    active_status = "outcome_unknown"
+                elif active["claimed"]:
+                    active_status = "running"
+                else:
+                    active_status = "queued"
+                deadline_remaining = (
+                    max(0.0, active["deadline"] - now)
+                    if (active and not active["unknown"] and active.get("deadline"))
+                    else None
+                )
+                max_remaining = (
+                    max(0.0, active["max_deadline"] - now)
+                    if (active and not active["unknown"] and active.get("max_deadline") is not None)
+                    else None
+                )
+                return {
+                    "success": True,
+                    "ok": True,
+                    "app": self.app,
+                    "port": self.port,
+                    "protocol": 1,
+                    "plugin_connected": recent_poll or job_active,
+                    "busy": active is not None,
+                    "job_active": job_active,
+                    "active_job_id": active["id"] if active else None,
+                    "active_operation": active["operation"] if active else None,
+                    "status": active_status,
+                    "heartbeat_count": active.get("heartbeat_count", 0) if active else None,
+                    "deadline_remaining": deadline_remaining,
+                    "max_remaining": max_remaining,
+                    "outcome_unknown": bool(active and active["unknown"]),
+                    "last_result": (
+                        {"job_id": next(reversed(self.receipts)), "result": self.receipts[next(reversed(self.receipts))]}
+                        if self.receipts else None
+                    ),
+                }
+            active = self.active
+            if active and active["id"] == job_id:
+                elapsed_seconds = max(0.0, now - active["created_at"]) if active.get("created_at") is not None else None
+                if active["unknown"]:
+                    return {
+                        "success": True,
+                        "job_id": job_id,
+                        "operation": active["operation"],
+                        "status": "outcome_unknown",
+                        "done": True,
+                        "outcome_unknown": True,
+                        "heartbeat_count": active.get("heartbeat_count", 0),
+                        "result": error(
+                            "timeout",
+                            "Adobe accepted the job but has not returned its result. Outcome is unknown; do not retry. Wait for the late result.",
+                            outcome_unknown=True,
+                            job_id=job_id,
+                        ),
+                    }
+                if active["claimed"]:
+                    deadline_remaining = max(0.0, active["deadline"] - now)
+                    max_remaining = (
+                        max(0.0, active["max_deadline"] - now)
+                        if active.get("max_deadline") is not None
+                        else deadline_remaining
+                    )
+                    return {
+                        "success": True,
+                        "job_id": job_id,
+                        "operation": active["operation"],
+                        "status": "running",
+                        "done": False,
+                        "outcome_unknown": False,
+                        "deadline_remaining": deadline_remaining,
+                        "max_remaining": max_remaining,
+                        "heartbeat_count": active.get("heartbeat_count", 0),
+                        "elapsed_seconds": elapsed_seconds,
+                    }
+                return {
+                    "success": True,
+                    "job_id": job_id,
+                    "operation": active["operation"],
+                    "status": "queued",
+                    "done": False,
+                    "outcome_unknown": False,
+                    "deadline_remaining": max(0.0, active["deadline"] - now),
+                    "elapsed_seconds": elapsed_seconds,
+                }
+            if job_id in self.receipts:
+                return {
+                    "success": True,
+                    "job_id": job_id,
+                    "status": "completed",
+                    "done": True,
+                    "outcome_unknown": False,
+                    "result": self.receipts[job_id],
+                }
+            if job_id in self.unclaimed_expired:
+                entry = self.unclaimed_expired[job_id]
+                return {
+                    "success": True,
+                    "job_id": job_id,
+                    "operation": entry["operation"],
+                    "status": "unclaimed_timeout",
+                    "done": True,
+                    "outcome_unknown": False,
+                    "result": entry["result"],
+                }
+            if job_id in self.cleared_ids:
+                return {
+                    "success": True,
+                    "job_id": job_id,
+                    "status": "cleared",
+                    "done": True,
+                    "outcome_unknown": True,
+                    "result": error(
+                        "cleared",
+                        "Job was cleared while outcome was unknown. Inspect the Adobe app before retrying.",
+                        outcome_unknown=True,
+                        job_id=job_id,
+                    ),
+                }
+            return error(
+                "unknown_job",
+                "No job matches this job ID.",
+                outcome_unknown=bool(active and active["unknown"]),
+                job_id=job_id,
+            )
+
+    def submit(
+        self,
+        operation,
+        args,
+        *,
+        lease_seconds=DEFAULT_LEASE_SECONDS,
+        max_lease=DEFAULT_MAX_LEASE,
+        claim_timeout=DEFAULT_CLAIM_TIMEOUT,
+    ):
+        try:
+            args = self.validate_fn(operation, args)
+            lease_seconds = float(number(lease_seconds, "lease_seconds", MIN_LEASE_SECONDS, MAX_TIMEOUT))
+            max_lease = float(number(max_lease, "max_lease", lease_seconds, MAX_LONG_LEASE))
+            claim_timeout = float(number(claim_timeout, "claim_timeout", MIN_LEASE_SECONDS, MAX_TIMEOUT))
+        except (ValueError, OverflowError) as exc:
+            self._audit("call_rejected", status="validation_error", duration_ms=0, outcome_unknown=False)
+            return error("validation_error", str(exc), outcome_unknown=False)
+        with self.condition:
+            now = time.monotonic()
+            self._reap_expired_locked(now)
+            if self.active is not None:
+                active_id = self.active["id"]
+                active_unknown = self.active["unknown"]
+                self._audit(
+                    "call_rejected",
+                    job_id=active_id,
+                    operation=operation,
+                    status="busy",
+                    duration_ms=0,
+                    outcome_unknown=active_unknown,
+                )
+                return error(
+                    "busy",
+                    "Adobe is busy. Wait for the current job or its late result; do not retry a timed-out mutation.",
+                    outcome_unknown=active_unknown,
+                )
+            if self.last_poll is None or now - self.last_poll >= 10:
+                self._audit(
+                    "call_rejected",
+                    operation=operation,
+                    status="disconnected",
+                    duration_ms=0,
+                    outcome_unknown=False,
+                )
+                return error(
+                    "disconnected",
+                    "Open the Adobe app and its MCP panel, then wait for the panel to connect.",
+                    outcome_unknown=False,
+                )
+            initial_window = min(claim_timeout, max_lease)
+            expires_at = time.time() + initial_window
+            job = {
+                "id": secrets.token_hex(16),
+                "operation": operation,
+                "args": args,
+                "expires_at": expires_at,
+                "deadline": now + initial_window,
+                "claim_deadline": now + initial_window,
+                "max_deadline": now + max_lease,
+                "lease_seconds": lease_seconds,
+                "max_lease": max_lease,
+                "created_at": now,
+                "claimed_at": None,
+                "last_heartbeat_at": None,
+                "heartbeat_count": 0,
+                "async_job": True,
+                "claimed": False,
+                "unknown": False,
+                "result": None,
+            }
+            self.active = job
+            self._audit(
+                "job_submitted",
+                job_id=job["id"],
+                operation=operation,
+                status="queued",
+                duration_ms=0,
+                outcome_unknown=False,
+            )
+            return {
+                "success": True,
+                "job_id": job["id"],
+                "status": "queued",
+                "operation": operation,
+                "lease_seconds": job["lease_seconds"],
+                "max_lease": job["max_lease"],
+                "expires_at": job["expires_at"],
+            }
+
+    def heartbeat(self, job_id, *, extend_seconds=None):
+        try:
+            job_id = text(job_id, "id")
+            if extend_seconds is not None:
+                extend_seconds = float(number(extend_seconds, "extend_seconds", MIN_LEASE_SECONDS, MAX_TIMEOUT))
+        except (ValueError, OverflowError) as exc:
+            self._audit(
+                "job_heartbeat",
+                job_id=job_id if isinstance(job_id, str) else None,
+                status="validation_error",
+                duration_ms=0,
+                outcome_unknown=False,
+            )
+            return error("validation_error", str(exc), outcome_unknown=False)
+        with self.condition:
+            now = time.monotonic()
+            self._reap_expired_locked(now)
+            job = self.active
+            if not job or job["id"] != job_id:
+                if job_id in self.receipts:
+                    return error("already_completed", "Job has already completed.", outcome_unknown=False, job_id=job_id)
+                active_unknown = bool(job and job["unknown"])
+                return error(
+                    "unknown_job",
+                    "No active job matches this job ID.",
+                    outcome_unknown=active_unknown,
+                    job_id=job_id,
+                )
+            if not job["claimed"]:
+                return error("not_claimed", "Job has not been claimed yet.", outcome_unknown=False, job_id=job_id)
+            if job["unknown"]:
+                return error(
+                    "timeout",
+                    "Job lease already expired into outcome_unknown; cannot extend.",
+                    outcome_unknown=True,
+                    job_id=job_id,
+                )
+            lease_seconds = job.get("lease_seconds")
+            if lease_seconds is None:
+                remaining = max(0.0, job["deadline"] - now)
+                step = min(extend_seconds, remaining) if extend_seconds is not None else remaining
+                cap = job.get("max_deadline", job["deadline"])
+            else:
+                step = min(extend_seconds, lease_seconds) if extend_seconds is not None else lease_seconds
+                cap = job.get("max_deadline", job["deadline"])
+            new_deadline = min(now + step, cap)
+            extended = new_deadline > job["deadline"]
+            if extended:
+                job["deadline"] = new_deadline
+                job["expires_at"] = time.time() + max(0.0, new_deadline - now)
+            job["last_heartbeat_at"] = now
+            job["heartbeat_count"] = job.get("heartbeat_count", 0) + 1
+            self.last_poll = now
+            self.condition.notify_all()
+            deadline_remaining = max(0.0, job["deadline"] - now)
+            max_remaining = max(0.0, cap - now)
+            self._audit(
+                "job_heartbeat",
+                job_id=job_id,
+                operation=job["operation"],
+                status="ok" if extended else "capped",
+                duration_ms=_elapsed_ms(job.get("claimed_at") or job.get("created_at")),
+                outcome_unknown=False,
+            )
+            return {
+                "success": True,
+                "id": job_id,
+                "extended": extended,
+                "deadline_remaining": deadline_remaining,
+                "max_remaining": max_remaining,
+                "expires_at": job["expires_at"],
+                "heartbeat_count": job["heartbeat_count"],
             }
 
     def call(self, operation, args, timeout=30):
@@ -701,6 +1068,7 @@ class Broker:
             self._audit("call_rejected", status="validation_error", duration_ms=0, outcome_unknown=False)
             return error("validation_error", str(exc))
         with self.condition:
+            self._reap_expired_locked()
             if self.active is not None:
                 active_id = self.active["id"]
                 active_unknown = self.active["unknown"]
@@ -720,25 +1088,27 @@ class Broker:
                 remaining = job["deadline"] - time.monotonic()
                 if remaining <= 0:
                     if job["claimed"]:
-                        job["unknown"] = True
+                        if not job["unknown"]:
+                            job["unknown"] = True
+                            self._audit(
+                                "call_timeout",
+                                job_id=job["id"],
+                                operation=operation,
+                                status="outcome_unknown",
+                                duration_ms=_elapsed_ms(job.get("created_at")),
+                                outcome_unknown=True,
+                            )
+                        return error("timeout", "Adobe accepted the job but has not returned its result. Outcome is unknown; do not retry. Wait for the late result.", outcome_unknown=True, job_id=job["id"])
+                    if self.active is job:
+                        self.active = None
                         self._audit(
                             "call_timeout",
                             job_id=job["id"],
                             operation=operation,
-                            status="outcome_unknown",
+                            status="unclaimed_timeout",
                             duration_ms=_elapsed_ms(job.get("created_at")),
-                            outcome_unknown=True,
+                            outcome_unknown=False,
                         )
-                        return error("timeout", "Adobe accepted the job but has not returned its result. Outcome is unknown; do not retry. Wait for the late result.", outcome_unknown=True, job_id=job["id"])
-                    self.active = None
-                    self._audit(
-                        "call_timeout",
-                        job_id=job["id"],
-                        operation=operation,
-                        status="unclaimed_timeout",
-                        duration_ms=_elapsed_ms(job.get("created_at")),
-                        outcome_unknown=False,
-                    )
                     return error("timeout", "The panel did not claim the job before its deadline. No operation was dispatched.", outcome_unknown=False, job_id=job["id"])
                 self.condition.wait(remaining)
             res = job["result"]
@@ -754,13 +1124,25 @@ class Broker:
 
     def next(self):
         with self.condition:
-            self.last_poll = time.monotonic()
+            now = time.monotonic()
+            self._reap_expired_locked(now)
+            self.last_poll = now
             job = self.active
             if not job or job["claimed"]:
                 return {"job": None}
-            if time.monotonic() >= job["deadline"]:
+            if now >= job["deadline"]:
                 return {"job": None}
-            public_job = {key: job[key] for key in ("id", "operation", "args", "expires_at")}
+            if job.get("async_job"):
+                lease_until = min(now + job["lease_seconds"], job["max_deadline"])
+                new_expires_at = time.time() + max(0.0, lease_until - now)
+                public_job = {
+                    "id": job["id"],
+                    "operation": job["operation"],
+                    "args": job["args"],
+                    "expires_at": new_expires_at,
+                }
+            else:
+                public_job = {key: job[key] for key in ("id", "operation", "args", "expires_at")}
             # Persist before handing execution rights to the panel. Failure to write
             # means no dispatch; restart conservatively retains uncertain work.
             try:
@@ -776,7 +1158,13 @@ class Broker:
                 )
                 return error("state_write_failed", "Cannot journal dispatch safely. Fix runtime directory permissions; no job was delivered.", job=None)
             job["claimed"] = True
-            job["claimed_at"] = time.monotonic()
+            job["claimed_at"] = now
+            if job.get("async_job"):
+                job["deadline"] = lease_until
+                job["expires_at"] = new_expires_at
+                returned_job = {**public_job, "lease_seconds": job["lease_seconds"]}
+            else:
+                returned_job = public_job
             self._audit(
                 "job_claimed",
                 job_id=job["id"],
@@ -785,7 +1173,7 @@ class Broker:
                 duration_ms=_elapsed_ms(job.get("created_at")),
                 outcome_unknown=False,
             )
-            return {"job": public_job}
+            return {"job": returned_job}
 
     def result(self, job_id, result):
         with self.condition:
@@ -924,6 +1312,7 @@ class Broker:
                             self.active = None
                         elif self.active is None or self.active["id"] != pending["id"]:
                             self.active = {**pending, "claimed": True, "unknown": True, "result": None, "deadline": 0}
+                self._reap_expired_locked()
                 if self.active is None:
                     self._audit("clear_unknown", status="noop", outcome_unknown=False)
                     return {"success": True, "cleared": False, "job_id": None}
@@ -1110,7 +1499,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         if not self.guard(preflight=True):
             return
-        if self.path not in ("/health", "/next", "/call", "/result"):
+        parsed = urlsplit(self.path)
+        if parsed.path not in ("/health", "/next", "/call", "/result", "/submit", "/heartbeat", "/status"):
             self.reply(404, error("not_found", "Unknown bridge endpoint."))
             return
         requested = self.headers.get("Access-Control-Request-Headers", "")
@@ -1132,18 +1522,36 @@ class BridgeHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.guard():
             return
-        if self.path == "/health":
+        parsed = urlsplit(self.path)
+        if parsed.path == "/health" and not parsed.query:
             self.reply(200, self.server.broker.health())
-        elif self.path == "/next":
+        elif parsed.path == "/next" and not parsed.query:
             self.reply(200, self.server.broker.next())
+        elif parsed.path == "/status":
+            try:
+                params = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=False)
+                unknown_params = set(params) - {"job_id"}
+                if unknown_params:
+                    raise ValidationError(f"Unsupported /status query parameters: {sorted(unknown_params)}.")
+                job_id_values = params.get("job_id")
+                if job_id_values is not None:
+                    if len(job_id_values) != 1:
+                        raise ValidationError("/status accepts at most one job_id parameter.")
+                    job_id = text(job_id_values[0], "job_id")
+                else:
+                    job_id = None
+            except ValidationError as exc:
+                self.reply(400, error("validation_error", str(exc), outcome_unknown=False))
+                return
+            self.reply(200, self.server.broker.status(job_id))
         else:
-            self.reply(404, error("not_found", "Use /health or /next."))
+            self.reply(404, error("not_found", "Use /health, /next, or /status."))
 
     def do_POST(self):
         if not self.guard():
             return
-        if self.path not in ("/call", "/result", "/clear-unknown"):
-            self.reply(404, error("not_found", "Use /call, /result, or /clear-unknown."))
+        if self.path not in ("/call", "/result", "/clear-unknown", "/submit", "/heartbeat"):
+            self.reply(404, error("not_found", "Use /call, /result, /submit, /heartbeat, or /clear-unknown."))
             return
         try:
             if self.headers.get("Transfer-Encoding"):
@@ -1163,6 +1571,28 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 if not {"operation", "args"} <= body.keys() or body.keys() - {"operation", "args", "timeout"}:
                     raise ValidationError("/call requires operation and args, with optional timeout.")
                 result = self.server.broker.call(body["operation"], body["args"], body.get("timeout", 30))
+            elif self.path == "/submit":
+                if not {"operation", "args"} <= body.keys() or body.keys() - {
+                    "operation",
+                    "args",
+                    "lease_seconds",
+                    "max_lease",
+                    "claim_timeout",
+                }:
+                    raise ValidationError(
+                        "/submit requires operation and args, with optional lease_seconds, max_lease, and claim_timeout."
+                    )
+                result = self.server.broker.submit(
+                    body["operation"],
+                    body["args"],
+                    lease_seconds=body.get("lease_seconds", DEFAULT_LEASE_SECONDS),
+                    max_lease=body.get("max_lease", DEFAULT_MAX_LEASE),
+                    claim_timeout=body.get("claim_timeout", DEFAULT_CLAIM_TIMEOUT),
+                )
+            elif self.path == "/heartbeat":
+                if "id" not in body or body.keys() - {"id", "extend_seconds"}:
+                    raise ValidationError("/heartbeat requires id, with optional extend_seconds.")
+                result = self.server.broker.heartbeat(body["id"], extend_seconds=body.get("extend_seconds"))
             elif self.path == "/result":
                 if set(body) != {"id", "result"} or not isinstance(body["result"], dict):
                     raise ValidationError("/result requires id and a result object.")

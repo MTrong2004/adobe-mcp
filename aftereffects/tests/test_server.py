@@ -63,6 +63,10 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
 
         rc_props = tools["aftereffects_render_comp"].inputSchema["properties"]
         self.assertIs(rc_props["verify_media"]["default"], True)
+        self.assertEqual(rc_props["max_wait_seconds"]["type"], "integer")
+        self.assertEqual(rc_props["max_wait_seconds"]["default"], 300)
+        self.assertEqual(rc_props["max_wait_seconds"]["minimum"], 1)
+        self.assertEqual(rc_props["max_wait_seconds"]["maximum"], 14400)
 
         gci_props = tools["aftereffects_get_comp_info"].inputSchema["properties"]
         self.assertEqual(gci_props["include_effects"]["default"], True)
@@ -147,7 +151,14 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
                             "aftereffects_export_frame",
                             {"comp_id": 1, "output_path": png_path, "return_image": bad_bool},
                         )
+                for bad_wait in (0, -1, 14401, True, False, 1.5, "600"):
+                    with self.assertRaises(Exception):
+                        await server.mcp.call_tool(
+                            "aftereffects_render_comp",
+                            {"comp_id": 1, "output_path": str(Path(tmp) / "out.mp4"), "max_wait_seconds": bad_wait},
+                        )
                 bridge.call.assert_not_called()
+                bridge.call_long.assert_not_called()
 
     def test_validate_ae_operation_and_bridge_client_local_rejection(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -579,6 +590,89 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
                 payload_err = json.loads(blocks_err[0].text)
                 self.assertTrue(payload_err["success"])
                 self.assertIn("preview_error", payload_err)
+
+    async def test_render_comp_long_render_dispatch_and_real_bridge_heartbeat(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out_mp4 = root / "long.mp4"
+
+            mock_bridge = Mock()
+            mock_bridge.call.return_value = {"success": True, "data": {"rendered": True, "output_path": str(out_mp4), "bytes": 100}}
+            mock_bridge.call_long.return_value = {"success": True, "data": {"rendered": True, "output_path": str(out_mp4), "bytes": 200}}
+            with patch.object(server, "bridge", mock_bridge):
+                await server.mcp.call_tool(
+                    "aftereffects_render_comp",
+                    {"comp_id": 7, "output_path": str(out_mp4), "max_wait_seconds": 120},
+                )
+                mock_bridge.call.assert_called_with(
+                    "render_comp",
+                    {"comp_id": 7, "output_path": str(out_mp4)},
+                    timeout=120,
+                )
+
+                res_long = server.aftereffects_render_comp(7, str(out_mp4), max_wait_seconds=900)
+                mock_bridge.call_long.assert_called_with(
+                    "render_comp",
+                    {"comp_id": 7, "output_path": str(out_mp4)},
+                    max_lease=900,
+                    max_wait_seconds=900,
+                )
+                self.assertTrue(res_long["success"])
+                self.assertEqual(res_long["media_verification"]["status"], "missing_file")
+
+                mock_bridge.call_long.return_value = {
+                    "success": False,
+                    "error": {"code": "timeout", "message": "expired"},
+                    "outcome_unknown": True,
+                }
+                res_timeout = server.aftereffects_render_comp(7, str(out_mp4), max_wait_seconds=900)
+                self.assertFalse(res_timeout["success"])
+                self.assertTrue(res_timeout["outcome_unknown"])
+                self.assertNotIn("media_verification", res_timeout)
+
+            # Real BridgeServer + simulated CEP heartbeat worker across > initial lease (0.15s).
+            token = "h" * 48
+            tok_file = root / "ae-token.txt"
+            tok_file.write_text(token, encoding="utf-8")
+            srv = BridgeServer("aftereffects", port=0, token=token, state_path=root / "state.json", validate_fn=validate_ae_operation)
+            srv_thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            srv_thread.start()
+            try:
+                real_client = BridgeClient("aftereffects", port=srv.server_port, token_paths=[tok_file], validate_fn=validate_ae_operation)
+                srv.broker.next()
+                import time
+
+                def cep_worker(stalled=False):
+                    while True:
+                        nxt = srv.broker.next()
+                        job = nxt.get("job")
+                        if job:
+                            if stalled:
+                                return
+                            for _ in range(7):
+                                time.sleep(0.05)
+                                real_client.heartbeat(job["id"])
+                            srv.broker.result(job["id"], {"success": True, "data": {"rendered": True, "output_path": str(out_mp4), "bytes": 50}})
+                            return
+                        time.sleep(0.01)
+
+                w1 = threading.Thread(target=cep_worker, args=(False,), daemon=True)
+                w1.start()
+                out_ok = real_client.call_long("render_comp", {"comp_id": 7, "output_path": str(out_mp4)}, lease_seconds=0.15, max_lease=2.0, poll_interval=0.02, max_wait_seconds=2.0)
+                w1.join(timeout=2)
+                self.assertTrue(out_ok["success"])
+
+                # Stalled worker (no heartbeats) -> fails closed with outcome_unknown=True.
+                w2 = threading.Thread(target=cep_worker, args=(True,), daemon=True)
+                w2.start()
+                out_stalled = real_client.call_long("render_comp", {"comp_id": 7, "output_path": str(out_mp4)}, lease_seconds=0.08, max_lease=0.5, poll_interval=0.02, max_wait_seconds=0.5)
+                w2.join(timeout=2)
+                self.assertFalse(out_stalled["success"])
+                self.assertTrue(out_stalled["outcome_unknown"])
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                srv_thread.join()
 
 
 if __name__ == "__main__":

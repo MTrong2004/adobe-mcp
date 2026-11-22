@@ -10,9 +10,14 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
+
+from core.bridge import BridgeServer
+from core.client import BridgeClient
 
 SPEC = importlib.util.spec_from_file_location("premiere_server", Path(__file__).parents[1] / "server.py")
 server = importlib.util.module_from_spec(SPEC)
@@ -67,6 +72,11 @@ class PremiereSchemaAndDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(tools["premiere_export_frame"].inputSchema["properties"]["overwrite"]["default"], False)
         self.assertIs(tools["premiere_export_frame"].inputSchema["properties"]["return_image"]["default"], False)
         self.assertIs(tools["premiere_export_sequence"].inputSchema["properties"]["verify_media"]["default"], True)
+        es_props = tools["premiere_export_sequence"].inputSchema["properties"]
+        self.assertEqual(es_props["max_wait_seconds"]["type"], "integer")
+        self.assertEqual(es_props["max_wait_seconds"]["minimum"], 1)
+        self.assertEqual(es_props["max_wait_seconds"]["maximum"], 14400)
+        self.assertEqual(es_props["max_wait_seconds"]["default"], 300)
 
         clip_props = tools["premiere_set_clip_properties"].inputSchema["properties"]
         self.assertIn("opacity", clip_props)
@@ -283,7 +293,15 @@ class PremiereSchemaAndDispatchTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(Exception):
                 await server.mcp.call_tool("premiere_import_media", {"paths": ["C:/a.mov"] * 1001})
 
+            for bad_wait in (0, -1, 14401, True, False, 1.5, "600"):
+                with self.assertRaises(Exception):
+                    await server.mcp.call_tool(
+                        "premiere_export_sequence",
+                        {"sequence_id": "seq1", "output_path": "C:/out/out.mp4", "preset_path": "C:/out/p.epr", "max_wait_seconds": bad_wait},
+                    )
+
             client.call.assert_not_called()
+            client.call_long.assert_not_called()
             client.health.assert_not_called()
 
     def test_dispatch_args_and_timeouts_for_all_18_tools(self):
@@ -481,6 +499,107 @@ class PremiereSchemaAndDispatchTests(unittest.IsolatedAsyncioTestCase):
                 payload_err = json.loads(blocks_err[0].text)
                 self.assertTrue(payload_err["success"])
                 self.assertIn("preview_error", payload_err)
+
+    async def test_export_sequence_long_render_dispatch_and_real_bridge_heartbeat(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            preset = root / "preset.epr"
+            preset.write_bytes(b"epr")
+            out_mp4 = root / "long_export.mp4"
+
+            mock_client = Mock()
+            mock_client.call.return_value = {"success": True, "data": {"output_path": str(out_mp4), "bytes": 100}}
+            mock_client.call_long.return_value = {"success": True, "data": {"output_path": str(out_mp4), "bytes": 200}}
+            with patch.object(server, "client", mock_client):
+                await server.mcp.call_tool(
+                    "premiere_export_sequence",
+                    {"sequence_id": "seq1", "output_path": str(out_mp4), "preset_path": str(preset), "max_wait_seconds": 120},
+                )
+                mock_client.call.assert_called_with(
+                    "export_sequence",
+                    {"sequence_id": "seq1", "output_path": str(out_mp4), "preset_path": str(preset)},
+                    timeout=120,
+                )
+
+                res_long = server.premiere_export_sequence("seq1", str(out_mp4), str(preset), max_wait_seconds=900)
+                mock_client.call_long.assert_called_with(
+                    "export_sequence",
+                    {"sequence_id": "seq1", "output_path": str(out_mp4), "preset_path": str(preset)},
+                    max_lease=900,
+                    max_wait_seconds=900,
+                )
+                self.assertTrue(res_long["success"])
+                self.assertEqual(res_long["media_verification"]["status"], "missing_file")
+
+                res_skip = server.premiere_export_sequence("seq1", str(out_mp4), str(preset), verify_media=False, max_wait_seconds=900)
+                self.assertTrue(res_skip["success"])
+                self.assertNotIn("media_verification", res_skip)
+
+                mock_client.call_long.return_value = {
+                    "success": False,
+                    "error": {"code": "timeout", "message": "expired"},
+                    "outcome_unknown": True,
+                }
+                res_timeout = server.premiere_export_sequence("seq1", str(out_mp4), str(preset), max_wait_seconds=900)
+                self.assertFalse(res_timeout["success"])
+                self.assertTrue(res_timeout["outcome_unknown"])
+                self.assertNotIn("media_verification", res_timeout)
+
+            # Real BridgeServer + UXP heartbeat simulation across > initial lease.
+            token = "p" * 48
+            tok_file = root / "pr-token.txt"
+            tok_file.write_text(token, encoding="utf-8")
+            srv = BridgeServer("premiere", port=0, token=token, state_path=root / "state.json")
+            srv_thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            srv_thread.start()
+            try:
+                real_client = BridgeClient("premiere", port=srv.server_port, token_paths=[tok_file])
+                srv.broker.next()
+
+                def uxp_worker(stalled=False):
+                    while True:
+                        nxt = srv.broker.next()
+                        job = nxt.get("job")
+                        if job:
+                            if stalled:
+                                return
+                            for _ in range(7):
+                                time.sleep(0.05)
+                                real_client.heartbeat(job["id"])
+                            srv.broker.result(job["id"], {"success": True, "output_path": str(out_mp4), "bytes": 42})
+                            return
+                        time.sleep(0.01)
+
+                w1 = threading.Thread(target=uxp_worker, args=(False,), daemon=True)
+                w1.start()
+                ok_res = real_client.call_long(
+                    "export_sequence",
+                    {"sequence_id": "seq1", "output_path": str(out_mp4), "preset_path": str(preset)},
+                    lease_seconds=0.15,
+                    max_lease=2.0,
+                    poll_interval=0.02,
+                    max_wait_seconds=2.0,
+                )
+                w1.join(timeout=2)
+                self.assertTrue(ok_res["success"])
+
+                w2 = threading.Thread(target=uxp_worker, args=(True,), daemon=True)
+                w2.start()
+                stalled_res = real_client.call_long(
+                    "export_sequence",
+                    {"sequence_id": "seq1", "output_path": str(out_mp4), "preset_path": str(preset)},
+                    lease_seconds=0.08,
+                    max_lease=0.5,
+                    poll_interval=0.02,
+                    max_wait_seconds=0.5,
+                )
+                w2.join(timeout=2)
+                self.assertFalse(stalled_res["success"])
+                self.assertTrue(stalled_res["outcome_unknown"])
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                srv_thread.join()
 
 
 class PremiereValidateAndEnvelopeTests(unittest.TestCase):
