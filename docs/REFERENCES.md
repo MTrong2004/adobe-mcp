@@ -12,6 +12,7 @@ API host và quy trình nạp plugin phải được kiểm chứng bằng tài 
 | [AE scripting guide](https://ae-scripting.docsforadobe.dev/introduction/overview/) | Tài liệu cộng đồng về ExtendScript/AE object model |
 | [Adobe CEP Resources](https://github.com/Adobe-CEP/CEP-Resources) | Manifest, CSInterface/evalScript và CEP cookbook |
 | [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) | FastMCP server và client stdio smoke thật; dependency pin 1.30.0 |
+| [photoshop-mcp-server 0.1.14](https://pypi.org/project/photoshop-mcp-server/0.1.14/) | Server Photoshop gốc được ghi nhận trong `photoshop/server.py`. Dự án này giữ lại tên và tham số tương thích của các tool cũ. [Giấy phép MIT của upstream](https://github.com/loonghao/photoshop-python-api-mcp-server/blob/6c785a823d4511ef4379805569f337a77ef6922b/LICENSE) ghi copyright của Hal, được giữ trong [LICENSE](../LICENSE). |
 | [Adobe MCP của zachshallbetter](https://github.com/zachshallbetter/adobe-mcp) | Cảm hứng tổ chức công cụ; các tool AE/Premiere upstream không được xem là đã kiểm thử thực tế |
 | [Pymiere](https://github.com/qmasingarbe/pymiere) | Tham khảo bài toán cầu nối Premiere cũ; hướng CEP cũ, upstream nêu bảo trì tới Premiere 23.1, không dùng làm nền tảng UXP mới |
 | [Bolt CEP](https://github.com/hyperbrew/bolt-cep) | Ý tưởng tương thích ExtendScript ES3 và JSON; không sao chép mã nguồn |
