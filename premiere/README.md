@@ -1,6 +1,6 @@
 # Premiere MCP — UXP, Premiere 26+
 
-Python FastMCP stdio server using `core.client.BridgeClient('premiere', validate_fn=validate_premiere_operation)`, authenticated broker default `127.0.0.1:8768`, and official `require('premierepro')` UXP APIs. Installed Premiere 26.0.1 is the target. No CEP dependency.
+Python FastMCP stdio server using `core.client.BridgeClient('premiere', validate_fn=validate_premiere_operation)`, authenticated broker default `127.0.0.1:8768`, and official `require('premierepro')` UXP APIs. The bundled manifest targets Premiere 26.0 and later. No CEP dependency.
 
 ## Setup (manual plugin load required)
 
@@ -9,7 +9,7 @@ Python FastMCP stdio server using `core.client.BridgeClient('premiere', validate
 3. Premiere → Settings → Plugins → Enable developer mode, restart Premiere.
 4. UXP Developer Tool → **Add Plugin** → choose `premiere/uxp-plugin/manifest.json` → **Load**. Panel: Window → UXP Plugins → Premiere MCP. Manifest changes require Unload/Load.
 5. Enter broker token in password field, click **Kết nối**. Keep panel/session open until pending results are acknowledged. Token remains only in panel memory; reload requires reentry. Never reload to retry an operation whose outcome is unknown.
-6. MCP client command: `uv run "C:/Users/trong/VS Code/adobe-mcp/premiere/server.py"` (PEP723 installs pinned `mcp==1.30.0`). Use absolute path; stdio only. Broker is separate.
+6. MCP client command: `python scripts/adobe.py config --app premiere` (PEP723 installs pinned `mcp==1.30.0`). Copy the generated JSON into the MCP client. Broker is separate.
 
 Plugin requests only loopback 8768 and full filesystem access for file readback. It does not depend on browser CORS; UXP network permission controls fetch. Do not replace it with a browser web page. Full filesystem permission is required for native import/export/save paths and verification. UI uses plain text rendering and CSS color tokens.
 
@@ -48,4 +48,4 @@ All errors use `{success:false,error:{code,message},outcome_unknown?:boolean}`. 
 - `node --test premiere/tests/plugin.test.js`
 - `uv run --script scripts/mcp_smoke.py --app premiere`
 
-Mocks follow the real official API shapes, and are **not live verification**. Loading through UDT and exercising real Premiere Pro 26.0.1 is a separate manual acceptance step. Read [API notes](API-NOTES.md) for sources, version gates, and limitations.
+Mocks follow the real official API shapes, and are **not live verification**. Loading through UDT and exercising Premiere Pro is a separate manual acceptance step. Read [API notes](API-NOTES.md) for sources, version gates, and limitations.

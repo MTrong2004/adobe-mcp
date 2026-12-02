@@ -1,6 +1,6 @@
 # After Effects MCP — CEP + ExtendScript
 
-Adapter Windows cho After Effects, gồm Python FastMCP stdio server, panel CEP và dispatcher ExtendScript ES3. **Máy triển khai chưa phát hiện After Effects: chưa kiểm thử kết nối hay render trực tiếp trong AE.** Các test dùng mock, không chứng minh tương thích live. Manifest nhắm AE 25.0 trở lên với CEP 12; cần xác minh phiên bản AE thực tế có hỗ trợ CEP.
+Adapter Windows cho After Effects, gồm Python FastMCP stdio server, panel CEP và dispatcher ExtendScript ES3. **Chưa có kết quả xác minh kết nối và render trực tiếp trong AE.** Các test dùng mock, không chứng minh tương thích live. Manifest nhắm AE 25.0 trở lên với CEP 12; cần xác minh phiên bản AE thực tế có hỗ trợ CEP.
 
 ## Cài đặt Windows
 
@@ -9,7 +9,7 @@ Cần Python 3.11+, `uv`, After Effects hỗ trợ CEP 12. Từ thư mục gốc
 ```powershell
 python scripts/adobe.py install-ae-panel --enable-debug
 python -m core.bridge --app aftereffects
-uv run aftereffects/server.py
+uv run --script aftereffects/server.py
 ```
 
 Chạy `python scripts/adobe.py install-ae-panel --enable-debug` từ gốc repo để cài panel và bật debug CEP; bộ cài từ chối ghi đè extension trừ khi dùng `--force` (có backup). Không chạy nhiều broker hoặc nhiều panel cùng app.
@@ -25,7 +25,7 @@ Cấu hình MCP client ví dụ (thay đường dẫn bằng checkout thực t�
   "mcpServers": {
     "aftereffects": {
       "command": "uv",
-      "args": ["run", "C:/Users/trong/VS Code/adobe-mcp/aftereffects/server.py"]
+      "args": ["run", "--script", "C:/path/to/adobe-mcp/aftereffects/server.py"]
     }
   }
 }

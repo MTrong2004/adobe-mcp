@@ -17,7 +17,7 @@ Khi cần khóa khả năng chạy ExtendScript tùy ý (ví dụ môi trường
   "mcpServers": {
     "photoshop": {
       "command": "uv",
-      "args": ["run", "--script", "C:/Users/trong/VS Code/adobe-mcp/photoshop/server.py"],
+      "args": ["run", "--script", "C:/path/to/adobe-mcp/photoshop/server.py"],
       "env": {
         "PS_DISABLE_RAW_JSX": "1"
       }

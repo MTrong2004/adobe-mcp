@@ -3,8 +3,8 @@
 Core cung cấp broker HTTP loopback và Python client cho After Effects CEP, Premiere UXP. Photoshop giữ đường COM/bridge riêng để bảo toàn tương thích.
 
 ```powershell
-python "C:/Users/trong/VS Code/adobe-mcp/scripts/adobe.py" bridge --app aftereffects
-python "C:/Users/trong/VS Code/adobe-mcp/scripts/adobe.py" bridge --app premiere
+python scripts/adobe.py bridge --app aftereffects
+python scripts/adobe.py bridge --app premiere
 ```
 
 Chạy mỗi lệnh trong terminal riêng nếu cần cả hai app. Tương đương `python -m core.bridge --app <app>` khi cwd là root repo. Port mặc định AE 8767, Premiere 8768; chỉ bind `127.0.0.1`. Token riêng mỗi app tại `.runtime/<app>-token.txt`. Không đưa token vào command line hoặc output chẩn đoán. Chỉ một panel đang poll cho mỗi app.

@@ -1,12 +1,12 @@
 # Triển khai trên Windows
 
-Mỗi app có server MCP riêng. Photoshop dùng COM/ExtendScript mặc định; AE dùng CEP; Premiere dùng UXP trực tiếp. Không cần chạy thêm web server. Lệnh dưới đây chạy được từ bất kỳ thư mục PowerShell nào, kể cả đường dẫn có dấu cách.
+Mỗi app có server MCP riêng. Photoshop dùng COM/ExtendScript mặc định; AE dùng CEP; Premiere dùng UXP trực tiếp. Không cần chạy thêm web server. Chạy các lệnh PowerShell dưới đây từ thư mục gốc của repo.
 
 ## Kiểm tra và cấu hình
 
 ```powershell
-python "C:/Users/trong/VS Code/adobe-mcp/scripts/adobe.py" doctor --json
-python "C:/Users/trong/VS Code/adobe-mcp/scripts/adobe.py" config --app photoshop --app premiere --app aftereffects
+python scripts/adobe.py doctor --json
+python scripts/adobe.py config --app photoshop --app premiere --app aftereffects
 ```
 
 Cài Python 3.11+, uv, Node.js; ffmpeg/ffprobe chỉ cần cho công việc media ngoài Adobe. `config` in JSON để đưa vào cấu hình MCP của client, không sửa client tự động. Mỗi server dùng `uv run --script` với đường dẫn tuyệt đối và dependency MCP SDK `mcp==1.30.0`. Lần đầu uv có thể cần mạng để tải dependency. Không dùng bare Python cho server nếu môi trường chưa cài dependency trong metadata của script.
@@ -18,13 +18,13 @@ Cài Python 3.11+, uv, Node.js; ffmpeg/ffprobe chỉ cần cho công việc medi
 ## Photoshop
 
 ```powershell
-uv run --script "C:/Users/trong/VS Code/adobe-mcp/photoshop/server.py"
+uv run --script photoshop/server.py
 ```
 
 MCP client phải quản lý stdio; chạy tay chỉ để chẩn đoán, không gõ văn bản vào stdio. COM mặc định có thể khởi động Photoshop khi gọi tool. Hướng dẫn UXP tùy chọn giữ tại [Photoshop UXP setup](../photoshop/UXP-SETUP.md); để chạy bridge UXP Photoshop trên cổng `8766`, dùng:
 
 ```powershell
-python "C:/Users/trong/VS Code/adobe-mcp/scripts/adobe.py" bridge --app photoshop
+python scripts/adobe.py bridge --app photoshop
 ```
 
 ## After Effects CEP
@@ -33,8 +33,8 @@ python "C:/Users/trong/VS Code/adobe-mcp/scripts/adobe.py" bridge --app photosho
 2. Cài panel; chỉ bật chế độ extension unsigned bằng cờ tường minh:
 
 ```powershell
-python "C:/Users/trong/VS Code/adobe-mcp/scripts/adobe.py" install-ae-panel --enable-debug
-python "C:/Users/trong/VS Code/adobe-mcp/scripts/adobe.py" bridge --app aftereffects
+python scripts/adobe.py install-ae-panel --enable-debug
+python scripts/adobe.py bridge --app aftereffects
 ```
 
 Installer chỉ copy panel từ `aftereffects/cep` vào `%APPDATA%/Adobe/CEP/extensions/com.adobemcp.aftereffects`. Nếu đã có target, mặc định từ chối; `--force` đổi tên bản cũ thành thư mục `.backup-<UTC>` trước khi copy. Không dùng `--force` để sửa extension của ứng dụng khác. Không có `--enable-debug` thì registry giữ nguyên; có cờ thì chỉ set `HKCU/Software/Adobe/CSXS.<major>/PlayerDebugMode=1` theo manifest.
@@ -43,15 +43,15 @@ Installer chỉ copy panel từ `aftereffects/cep` vào `%APPDATA%/Adobe/CEP/ext
 
 ## Premiere UXP
 
-Premiere 25.6+ có API UXP; bản 26.0.1 trên máy đáp ứng yêu cầu phiên bản. **UXP Developer Tool (UDT) chưa được phát hiện; plugin chưa được xác nhận đã Add/Load hoặc kết nối.** Không copy plugin vào thư mục Adobe nội bộ để giả lập cài đặt.
+Plugin đi kèm yêu cầu Premiere Pro 26.0 trở lên theo manifest. Dùng `doctor --json` để kiểm tra UXP Developer Tool (UDT) và dùng live smoke để xác minh kết nối. Không copy plugin vào thư mục Adobe nội bộ để giả lập cài đặt.
 
 1. Cài [UXP Developer Tool](https://creativecloud.adobe.com/apps/download/uxp-developer-tools) phiên bản 2.2+ qua Creative Cloud đã đăng nhập. Lần đầu bật chế độ developer trong UDT cần quyền administrator theo [hướng dẫn Adobe](https://developer.adobe.com/premiere-pro/uxp/plugins/); chưa xác lập quy trình CLI headless được Adobe hỗ trợ cho bước này. Trong Premiere: Settings > Plugins > Enable developer mode, rồi khởi động lại Premiere.
-2. Trong UDT chọn Add Plugin, chọn manifest tuyệt đối `C:/Users/trong/VS Code/adobe-mcp/premiere/uxp-plugin/manifest.json`, chọn Load & Watch. Mở panel từ Window > UXP Plugins.
+2. Trong UDT chọn Add Plugin, chọn manifest tuyệt đối `premiere/uxp-plugin/manifest.json` trong thư mục checkout, chọn Load & Watch. Mở panel từ Window > UXP Plugins.
 3. Chạy bridge, nhập token `.runtime/premiere-token.txt` riêng trong panel và chọn Connect. Mỗi app chỉ một panel đang poll.
 
 ```powershell
-python "C:/Users/trong/VS Code/adobe-mcp/scripts/adobe.py" bridge --app premiere
-uv run --script "C:/Users/trong/VS Code/adobe-mcp/scripts/mcp_smoke.py" --app premiere --live
+python scripts/adobe.py bridge --app premiere
+uv run --script scripts/mcp_smoke.py --app premiere --live
 ```
 
 Lệnh live trả mã khác 0 khi app/plugin chưa kết nối; không chấp nhận disconnected như một lần triển khai thành công. Cách Add/Load chính thức: [Adobe Premiere UXP plugins](https://developer.adobe.com/premiere-pro/uxp/plugins/).

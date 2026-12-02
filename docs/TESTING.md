@@ -5,10 +5,10 @@ Lượt xác minh ngày 2026-11-22: `python scripts/adobe.py test` đạt **aggr
 ## Lệnh tổng hợp
 
 ```powershell
-python "C:/Users/trong/VS Code/adobe-mcp/scripts/adobe.py" test
+python scripts/adobe.py test
 ```
 
-Runner chạy mọi suite Python (`tests`, `core`, `aftereffects/tests`, `premiere/tests`, `photoshop`) trong môi trường `uv` cô lập (`mcp==1.30.0`, kèm `comtypes==1.5.0` cho `photoshop`), không bao giờ tự chạy `tests/e2e/`; script SDK/schema `premiere/test_server.py` được chạy thực sự bằng `uv`. Node `--test` chạy cả suite `.test.js` và `.test.cjs` của panel, sau đó chạy MCP SDK stdio thật cho ba app. Suite Node thiếu hoặc uv thiếu là lỗi; không âm thầm bỏ qua. Nếu cần kiểm tra offline: thêm `--skip-protocol`; kết quả này không chứng minh giao thức MCP. Chạy mặc định khi bridge/plugin AE và Premiere đang ngắt kết nối; nếu panel đang live hãy dùng smoke live riêng.
+Chạy lệnh từ gốc repo. Runner chạy mọi suite Python (`tests`, `core`, `aftereffects/tests`, `premiere/tests`, `photoshop`) trong môi trường `uv` cô lập (`mcp==1.30.0`, kèm `comtypes==1.5.0` cho `photoshop`), không bao giờ tự chạy `tests/e2e/`; script SDK/schema `premiere/test_server.py` được chạy thực sự bằng `uv`. Node `--test` chạy cả suite `.test.js` và `.test.cjs` của panel, sau đó chạy MCP SDK stdio thật cho ba app. Suite Node thiếu hoặc uv thiếu là lỗi; không âm thầm bỏ qua. Nếu cần kiểm tra offline: thêm `--skip-protocol`; kết quả này không chứng minh giao thức MCP. Chạy mặc định khi bridge/plugin AE và Premiere đang ngắt kết nối; nếu panel đang live hãy dùng smoke live riêng.
 
 Bộ kiểm thử E2E độc lập tại `tests/e2e/run_e2e.py` kiểm tra từ đầu đến cuối qua MCP stdio, bridge HTTP và Node worker:
 
@@ -18,11 +18,11 @@ uv run --with mcp==1.30.0 --with comtypes==1.5.0 python tests/e2e/run_e2e.py --l
 ```
 
 ```powershell
-python "C:/Users/trong/VS Code/adobe-mcp/scripts/adobe.py" test --skip-protocol
-uv run --script "C:/Users/trong/VS Code/adobe-mcp/scripts/mcp_smoke.py"
-uv run --script "C:/Users/trong/VS Code/adobe-mcp/scripts/mcp_smoke.py" --app premiere --live
-uv run --script "C:/Users/trong/VS Code/adobe-mcp/scripts/mcp_smoke.py" --app aftereffects --live
-uv run --script "C:/Users/trong/VS Code/adobe-mcp/scripts/mcp_smoke.py" --app photoshop --live
+python scripts/adobe.py test --skip-protocol
+uv run --script scripts/mcp_smoke.py
+uv run --script scripts/mcp_smoke.py --app premiere --live
+uv run --script scripts/mcp_smoke.py --app aftereffects --live
+uv run --script scripts/mcp_smoke.py --app photoshop --live
 ```
 
 MCP smoke dùng SDK `mcp==1.30.0`, khởi động server con bằng uv/stdin/stdout, thực hiện `initialize`, `tools/list`. AE/Premiere gọi `*_session_info` không sửa tài liệu và kiểm tra lỗi có cấu trúc `disconnected` ở chế độ mặc định. Không dùng stub để thay giao thức. Photoshop mặc định chỉ initialize/list để tránh tự khởi động qua COM. Khi chỉ định `--app photoshop --live`, smoke gọi tool thật `photoshop_get_session_info`, có thể khởi động Photoshop, bắt buộc `success: true`, `is_running: true` và phiên bản app hợp lệ; chỉ in phiên bản/các kiểm tra đã qua, không in danh sách tài liệu. Mỗi phiên có timeout tổng 90 giây. `--live` AE/Premiere bắt buộc tool trả `success: true`; thiếu app/plugin là FAIL, không chuyển thành PASS hay skip. Kết quả không in payload dự án hoặc bearer token.
@@ -39,7 +39,7 @@ MCP smoke dùng SDK `mcp==1.30.0`, khởi động server con bằng uv/stdin/std
 
 ## Scratch suite thủ công
 
-Chưa có bằng chứng live AE khi AE chưa cài và chưa có bằng chứng Premiere khi UDT chưa Load plugin. Để kiểm thử thao tác ghi an toàn: tạo dự án scratch riêng trong Adobe, lưu bản sao vào thư mục cục bộ được chỉ định, chuẩn bị một clip hợp lệ và thư mục xuất ghi được, đóng modal, mở đúng panel và chạy live session_info trước. Sau đó thử lần lượt tạo/import/list/đổi tên/undo/lưu hoặc export đúng các tool của app, quan sát kết quả trực tiếp trong UI, mở file xuất để xác nhận. Ghi lại phiên bản host, tool/args đã bỏ thông tin riêng, file output, quan sát và lỗi. Chưa chạy thì ghi “chưa kiểm thử”, không gán PASS.
+Live After Effects cần panel CEP kết nối. Live Premiere cần plugin được Load qua UDT và kết nối. Để kiểm thử thao tác ghi an toàn: tạo dự án scratch riêng trong Adobe, lưu bản sao vào thư mục cục bộ được chỉ định, chuẩn bị một clip hợp lệ và thư mục xuất ghi được, đóng modal, mở đúng panel và chạy live session_info trước. Sau đó thử lần lượt tạo/import/list/đổi tên/undo/lưu hoặc export đúng các tool của app, quan sát kết quả trực tiếp trong UI, mở file xuất để xác nhận. Ghi lại phiên bản host, tool/args đã bỏ thông tin riêng, file output, quan sát và lỗi. Chưa chạy thì ghi “chưa kiểm thử”, không gán PASS.
 
 Nếu cần media nhỏ hoàn toàn cục bộ, dùng ffmpeg, không gọi dịch vụ tạo media:
 

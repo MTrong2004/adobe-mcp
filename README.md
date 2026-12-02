@@ -1,34 +1,48 @@
 # Adobe MCP
 
-Bộ server MCP để agent AI điều khiển ứng dụng Adobe trên Windows. Mỗi app là **một server MCP riêng**, chỉ bật app cần dùng. Không phải sản phẩm của Adobe.
+Use Claude Code or another Model Context Protocol (MCP) client to inspect and edit Photoshop documents, After Effects compositions, and Premiere Pro timelines on Windows. This independently maintained project runs one local MCP server per app. Adobe applications are installed separately.
 
-| Thư mục | Host / kết nối | Mức sẵn sàng |
-|---|---|---|
-| [photoshop](photoshop/) | Photoshop 28; COM/ExtendScript mặc định, UXP tùy chọn qua bridge 8766 | Đường COM đang dùng; giữ nguyên hướng dẫn [UXP roadmap](photoshop/UXP-ROADMAP.md) và [setup](photoshop/UXP-SETUP.md) |
-| [aftereffects](aftereffects/) | AE CEP + ExtendScript qua bridge 8767 | Có server/panel/tests; `doctor` kiểm tra cài đặt host (`AfterFX.exe`), đồng bộ panel CEP và `CSXS` debug flag |
-| [premiere](premiere/) | Premiere UXP trực tiếp qua bridge 8768 | Premiere 27.0 (`Adobe Premiere Pro.exe`) được phát hiện; cần UDT Add/Load và live smoke trước khi coi là kết nối |
-| [core](core/) | Broker/client dùng chung AE và Premiere | Loopback auth, hàng đợi tuần tự, journal bảo vệ outcome chưa rõ |
+| App | Tools | Connection | Verification |
+| --- | ---: | --- | --- |
+| [Photoshop](photoshop/) | 51 | COM / ExtendScript | Live Photoshop 28.0.0 |
+| [After Effects](aftereffects/) | 20 | CEP panel and local bridge | MCP protocol and automated adapter tests |
+| [Premiere Pro](premiere/) | 18 | UXP panel and local bridge | MCP protocol and automated adapter tests |
 
-Chạy từ PowerShell ở bất kỳ thư mục nào; giữ dấu nháy quanh đường dẫn có dấu cách:
+Photoshop also has an experimental [opt-in UXP integration](photoshop/UXP-SETUP.md). The tool count above is for the default registration.
 
-```powershell
-python "C:/Users/trong/VS Code/adobe-mcp/scripts/adobe.py" doctor --json
-python "C:/Users/trong/VS Code/adobe-mcp/scripts/adobe.py" config --app photoshop --app premiere
-python "C:/Users/trong/VS Code/adobe-mcp/scripts/adobe.py" test
-```
+## Get started with Photoshop
 
-Cần Python 3.11+, uv và Node.js cho kiểm thử panel; ffmpeg/ffprobe tùy công việc media. `config` in JSON với executable uv và đường dẫn server tuyệt đối để dán vào cấu hình MCP client. Dependency MCP SDK được pin `mcp==1.30.0` trong script metadata. Lệnh chạy Photoshop cũ vẫn dùng được:
+Install [Python 3.11 or later](https://www.python.org/downloads/windows/), [uv](https://docs.astral.sh/uv/getting-started/installation/), and desktop Photoshop. Run these commands in PowerShell from the checkout root.
 
 ```powershell
-uv run --script "C:/Users/trong/VS Code/adobe-mcp/photoshop/server.py"
+git clone https://github.com/MTrong2004/adobe-mcp.git
+Set-Location adobe-mcp
+python scripts/adobe.py doctor --json
+uv run --script scripts/mcp_smoke.py --app photoshop --live
 ```
 
-AE/Premiere cần bridge riêng và panel/plugin thực sự mở trong host:
+The live check may launch Photoshop. It verifies that the MCP client can list tools and read the running application's version. The first run can download the pinned Python dependencies.
+
+Register the server from your Claude Code working directory. Resolve the server path from the checkout first if your working directory is elsewhere.
 
 ```powershell
-python "C:/Users/trong/VS Code/adobe-mcp/scripts/adobe.py" bridge --app premiere
+$photoshopServer = (Resolve-Path 'photoshop/server.py').Path
+claude mcp add --scope local adobe-photoshop -- (Get-Command uv).Source run --script $photoshopServer
+claude mcp list
 ```
 
-Đọc [triển khai](docs/DEPLOYMENT.md) để cài panel AE, bật debug có chủ đích và Add/Load Premiere bằng UXP Developer Tool. Chỉ có manifest hoặc bridge đang chạy chưa chứng minh app đã kết nối. [Kiểm thử](docs/TESTING.md) phân biệt unit/mock, giao thức MCP thật và live Adobe; lệnh live thiếu plugin sẽ FAIL rõ ràng. [Nguồn tham khảo](docs/REFERENCES.md) ghi API chính thức và các dự án cảm hứng.
+For a client that accepts `mcpServers` JSON, run `python scripts/adobe.py config --app photoshop` and copy the generated absolute paths into its configuration. Follow the [demo walkthrough](docs/PHOTOSHOP-DEMO.md) for a first edit and JPEG export.
 
-Token/journal lưu trong `.runtime/` được gitignore. Không in hoặc chia sẻ token. Khi thao tác timeout báo outcome chưa rõ, kiểm tra trạng thái Adobe trước khi thử lại; không tự retry thao tác sửa dự án. Không cần chạy web server riêng cho bộ công cụ này.
+## Set up After Effects or Premiere Pro
+
+Follow the [Windows deployment guide](docs/DEPLOYMENT.md) to install the matching panel, start its bridge, and run a live check. Premiere's bundled plugin requires version 26.0 or later and is loaded with Adobe UXP Developer Tool. After Effects requires a host with CEP 12 support. Each panel uses a separate loopback port and local token.
+
+If a write reports `outcome_unknown`, inspect the document or file before retrying. Try edits in a scratch project first. See [Photoshop security settings](photoshop/SECURITY.md) to disable raw ExtendScript execution for a client.
+
+## Testing and contributing
+
+Run `python scripts/adobe.py test` with Node.js on PATH for Python tests, panel tests, and the real MCP stdio checks. The [testing guide](docs/TESTING.md) describes the separate end-to-end and live-host checks. See [CONTRIBUTING.md](CONTRIBUTING.md) to report a setup issue, share a reproducible workflow, or submit a change.
+
+## License
+
+[MIT](LICENSE). See [references and attribution](docs/REFERENCES.md) for the original Photoshop server and API documentation.

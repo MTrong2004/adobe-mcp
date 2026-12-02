@@ -10,14 +10,16 @@ Xem [hướng dẫn cài và kiểm thử UXP](UXP-SETUP.md). **UXP mặc địn
 
 ## Cấu hình MCP (Antigravity / Claude / Codex)
 
+Chạy `python scripts/adobe.py config --app photoshop` từ gốc repo để lấy cấu hình theo máy. Nếu dùng ví dụ dưới đây, thay `C:/path/to/adobe-mcp` bằng đường dẫn checkout.
+
 ```json
 "photoshop": {
   "command": "uv",
-  "args": ["run", "--script", "C:/Users/trong/VS Code/adobe-mcp/photoshop/server.py"]
+  "args": ["run", "--script", "C:/path/to/adobe-mcp/photoshop/server.py"]
 }
 ```
 
-Claude Code: `claude mcp add photoshop -s user -- uv run --script "C:/Users/trong/VS Code/adobe-mcp/photoshop/server.py"`
+Claude Code: `claude mcp add photoshop -s user -- uv run --script "C:/path/to/adobe-mcp/photoshop/server.py"`
 
 ## Khác bản gốc
 
@@ -54,7 +56,7 @@ Quy tắc làm việc (gộp script, không lùi History khi người dùng đan
 ## Thử nhanh
 
 ```bash
-uv run --script "C:/Users/trong/VS Code/adobe-mcp/photoshop/server.py"
+uv run --script "C:/path/to/adobe-mcp/photoshop/server.py"
 ```
 (chạy rồi đứng chờ là đúng; Ctrl+C để thoát).
 
