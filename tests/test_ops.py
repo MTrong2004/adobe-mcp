@@ -203,6 +203,7 @@ class CliHardeningAndBridgeTests(unittest.TestCase):
     @staticmethod
     def _start_mock_plugin(server, token: str, responder):
         stop = threading.Event()
+        ready = threading.Event()
         opener = build_opener(ProxyHandler({}))
         base = f"http://127.0.0.1:{server.server_port}"
         headers = {"Authorization": f"Bearer {token}"}
@@ -213,6 +214,7 @@ class CliHardeningAndBridgeTests(unittest.TestCase):
                     req = Request(f"{base}/next", headers=headers)
                     with opener.open(req, timeout=1) as resp:
                         data = json.loads(resp.read().decode("utf-8"))
+                    ready.set()
                     job = data.get("job")
                     if job:
                         payload = json.dumps({"id": job["id"], "result": responder(job)}).encode("utf-8")
@@ -232,7 +234,7 @@ class CliHardeningAndBridgeTests(unittest.TestCase):
 
         thread = threading.Thread(target=loop, daemon=True)
         thread.start()
-        return stop, thread
+        return stop, thread, ready
 
     def test_ensure_utf8_stdio_reconfigures_and_ignores_non_reconfigurable(self):
         out_raw = io.BytesIO()
@@ -381,8 +383,9 @@ class CliHardeningAndBridgeTests(unittest.TestCase):
                         return {"success": False, "error": {"code": "host_error", "message": "boom"}}
                     return {"success": True, "echo_op": job["operation"], "echo_args": job["args"]}
 
-                stop, plugin_thread = self._start_mock_plugin(server, token, responder)
+                stop, plugin_thread, ready = self._start_mock_plugin(server, token, responder)
                 try:
+                    self.assertTrue(ready.wait(5), "Mock plugin did not complete its first poll")
                     env_patch = {TOKEN_ENV: token} if cli_app == "photoshop-uxp" else {}
                     with patch.object(ops, "ROOT", tmp), patch.object(core_bridge, "ROOT", tmp), patch.dict(os.environ, env_patch):
                         out_ok = io.StringIO()
