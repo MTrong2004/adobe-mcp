@@ -28,6 +28,7 @@ def main():
                         uv,
                         "run",
                         "--no-project",
+                        "--isolated",
                         *uv_deps,
                         "python",
                         "-m",
