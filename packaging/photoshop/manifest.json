@@ -1,0 +1,25 @@
+{
+  "manifest_version": "0.4",
+  "name": "adobe-mcp-photoshop",
+  "display_name": "Adobe MCP for Photoshop",
+  "version": "0.1.0",
+  "description": "Inspect and edit Photoshop documents through local MCP on Windows.",
+  "author": {
+    "name": "Adobe MCP contributors",
+    "url": "https://github.com/MTrong2004/adobe-mcp"
+  },
+  "server": {
+    "type": "uv",
+    "entry_point": "photoshop/server.py",
+    "mcp_config": {
+      "command": "uv",
+      "args": ["run", "--directory", "${__dirname}", "photoshop/server.py"],
+      "env": {"PS_DISABLE_RAW_JSX": "1"}
+    }
+  },
+  "compatibility": {
+    "platforms": ["win32"],
+    "runtimes": {"python": ">=3.11"}
+  },
+  "license": "MIT"
+}
