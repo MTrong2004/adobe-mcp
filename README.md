@@ -8,7 +8,7 @@ Use Claude Code or another Model Context Protocol (MCP) client to inspect and ed
 | [After Effects](aftereffects/) | 20 | CEP panel and local bridge | MCP protocol and automated adapter tests |
 | [Premiere Pro](premiere/) | 18 | UXP panel and local bridge | MCP protocol and automated adapter tests |
 
-Photoshop also has an experimental [opt-in UXP integration](photoshop/UXP-SETUP.md). The tool count above is for the default registration.
+Photoshop also has an experimental [opt-in UXP integration](photoshop/UXP-SETUP.md) using loopback port 8766. The tool count above is for the default registration.
 
 ## Get started with Photoshop
 
@@ -35,7 +35,7 @@ For a client that accepts `mcpServers` JSON, run `python scripts/adobe.py config
 
 ## Set up After Effects or Premiere Pro
 
-Follow the [Windows deployment guide](docs/DEPLOYMENT.md) to install the matching panel, start its bridge, and run a live check. Premiere's bundled plugin requires version 26.0 or later and is loaded with Adobe UXP Developer Tool. After Effects requires a host with CEP 12 support. Each panel uses a separate loopback port and local token.
+Follow the [Windows deployment guide](docs/DEPLOYMENT.md) to install the matching panel, start its bridge, and run a live check. Premiere's bundled plugin requires version 26.0 or later and is loaded with Adobe UXP Developer Tool. After Effects requires a host with CEP 12 support. The panels use separate loopback ports (8767 for After Effects and 8768 for Premiere Pro) and local tokens.
 
 If a write reports `outcome_unknown`, inspect the document or file before retrying. Try edits in a scratch project first. See [Photoshop security settings](photoshop/SECURITY.md) to disable raw ExtendScript execution for a client.
 

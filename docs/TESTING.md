@@ -1,5 +1,14 @@
 # Kiểm thử và mức độ sẵn sàng
 
+## Xác minh ngày 2026-12-02
+
+- `python scripts/adobe.py test` đạt **322 bài kiểm thử** (222 Python, 100 Node). Kiểm tra MCP stdio thật đạt trên cả ba server với mặc định Photoshop 51, After Effects 20 và Premiere Pro 18 tool.
+- Lượt chạy E2E độc lập đạt 351/353. Hai bài còn lại kiểm tra tài liệu cổng Photoshop UXP và việc cô lập Python của uv. Cả hai đều đạt khi chạy lại riêng sau khi sửa.
+- Photoshop 28.0.0 qua COM đạt live smoke và **14/14** bài end-to-end trên tài liệu thử. Gói Photoshop giải nén cũng chạy được qua MCP và xuất được JPEG 960 × 540 từ một layer chữ chỉnh sửa được.
+- After Effects và Premiere Pro đã qua kiểm tra giao thức và các bài kiểm tra adapter tự động. Chưa xác nhận kết nối live trong hai ứng dụng này.
+
+## Kết quả lịch sử
+
 Lượt xác minh ngày 2026-11-22: `python scripts/adobe.py test` đạt **aggregate exit 0** (136 Python + 96 Node = **232 unit tests PASS**), `premiere/test_server.py` PASS (18 tools), MCP SDK stdio thật PASS cho cả ba app (AE 20 / Premiere 18 / Photoshop 51 tools), và suite E2E độc lập `tests/e2e/run_e2e.py` đạt **353/353 PASS** (0 failures, 0 errors, 0 skipped). Live Photoshop 2027 (`28.0.0`, COM) đã PASS cả `scripts/mcp_smoke.py --app photoshop --live`, `e2e_ps_live` (14/14) và `photoshop/live_smoke_ps.py` (11/11 + teardown an toàn trên phiên Photoshop sạch độc lập). `doctor` phát hiện executable After Effects 2026 (`26.5`) và Premiere Pro 2027 (`27.0`), nhưng bridge/plugin AE và Premiere hiện chưa kết nối live (UDT chưa cài, CEP `in_sync: false` và `player_debug_mode_enabled: false`) nên chưa có live acceptance cho AE/Premiere. Xem [báo cáo lịch sử](TEST-REPORT.md) để phân biệt unit/mock, protocol và live Adobe.
 
 ## Lệnh tổng hợp
